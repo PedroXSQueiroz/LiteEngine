@@ -250,6 +250,8 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dTransform.cpp
   ${CMAKE_SOURCE_DIR}/core/src/input/InputEnums.cpp
   ${CMAKE_SOURCE_DIR}/core/src/scene/Scene.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThread.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThreadBounded.cpp
 
   # View (janela + swapchain) e configurers — header-only por enquanto,
   # listados pelo mesmo motivo dos headers de serialização abaixo.
