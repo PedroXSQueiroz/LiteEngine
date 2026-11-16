@@ -143,7 +143,10 @@ namespace lite{
 
 
             UIButtonElement<UIRendererType>* loadModelButton = createButton(uiRenderer, "Carregar");
-            loadModelButton->registerEvent("click", [&](UIRendererType*, int, std::string) {
+            // [O1/R14] Captura por VALOR: o callback roda depois que configureUI
+            // retorna (clique na thread de UI do CEF); com [&], scene e uiInput
+            // seriam referências a locais de uma pilha que já não existe.
+            loadModelButton->registerEvent("click", [this, scene, uiInput](UIRendererType*, int, std::string) {
                 std::cout << "load model invoked" << std::endl;
                 Asset3dData rootNode;
                 std::vector<std::unique_ptr<MaterialData>> materials;
@@ -158,7 +161,8 @@ namespace lite{
             });
 
             UIButtonElement<UIRendererType>* deleteModelButton = createButton(uiRenderer, "Deletar");
-            deleteModelButton->registerEvent("click", [&](UIRendererType*, int, std::string) {
+            // [O1/R14] Captura por valor, mesmo motivo do Carregar.
+            deleteModelButton->registerEvent("click", [this, scene, uiInput](UIRendererType*, int, std::string) {
                 ObjectSelectorSystem<SceneType, TransformType>* selector = scene->getSystemOfType<ObjectSelectorSystem<SceneType, TransformType>>();
                 //TODO: OBTER INSTANCIAS SELECIONADAS, RETORNAR m_selectedObjects DE DENTRO DO SELECTOR
                 // REMOVER DA CENA. LIMPAR MEMÓRIA

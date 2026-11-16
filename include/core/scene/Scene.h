@@ -117,6 +117,11 @@ namespace lite
 
         std::vector<AssetType*> getAll()
         {
+            // [Fase 0] Trava como find/getNode: o Salvar chama getAll da thread
+            // de UI do CEF enquanto o instantiate() da render thread insere no
+            // mapa. Os ponteiros devolvidos continuam emprestados (dono = Scene).
+            std::lock_guard<std::mutex> lock(m_instancesMutex);
+
             std::vector<AssetType*> instances;
 
             for(const auto&[id, instance] : m_3dInstances)

@@ -136,6 +136,11 @@ bool FilamentInstanceFactory::destroyAsset(FilamentAsset3dInstance* instance) {
     FilamentAsset3dInstance* filamentInstance = dynamic_cast<FilamentAsset3dInstance*>(instance);
     if (!filamentInstance) return false;
 
+    // [Fase 0] Idempotente: já marcado = já está em m_deleted3dInstances.
+    // Empurrar de novo faria o flush destruir os recursos GPU em dobro. Retorna
+    // true como na primeira chamada (o objeto segue marcado para deleção).
+    if (filamentInstance->isDeleted()) return true;
+
     filamentInstance->markAsDeleted();
     this->m_deleted3dInstances.push_back(instance);
     
