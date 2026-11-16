@@ -140,15 +140,24 @@ void FilamentWireframeSystem::updateWireframeEntities() {
         auto* mesh = dynamic_cast<FilamentMeshAsset3dInstance*>(baseMesh);
         if (!mesh) continue;
 
+        // TODO: CUSTO EXTRA DE CÓPIA. getVertex() e getIndex() devolvem por valor:
+        // a cada mesh, as posições são copiadas e os índices viram um vetor novo de
+        // int64_t (antes, o wireframe lia cpuPositions/cpuIndices sem copiar).
+        // Revisar para talvez passar por valor, já que a instância presente aqui
+        // muito provavelmente vai ser uma cópia (Pedro). Pontos em aberto na memória:
+        // C:\Users\pixqu\.claude\projects\D--Workspace-LiteEngine\memory\wireframe-getters-copy-cost.md
+        const std::vector<glm::vec3> vertices = mesh->getVertex();
+        const std::vector<int64_t> meshIndices = mesh->getIndex();
+
         // Check if we have CPU data
-        if (mesh->cpuPositions.empty() || mesh->cpuIndices.empty()) {
+        if (vertices.empty() || meshIndices.empty()) {
             std::cerr << "FilamentWireframeSystem: Mesh has no CPU data for wireframe" << std::endl;
             continue;
         }
 
         // Create expanded vertex data with barycentric coordinates
         // Each triangle gets 3 unique vertices with barycentric coords (1,0,0), (0,1,0), (0,0,1)
-        size_t triangleCount = mesh->cpuIndices.size() / 3;
+        size_t triangleCount = meshIndices.size() / 3;
         uint32_t expandedVertexCount = static_cast<uint32_t>(triangleCount * 3);
 
         // Allocate expanded data
@@ -164,13 +173,13 @@ void FilamentWireframeSystem::updateWireframeEntities() {
 
         // Expand triangles
         for (size_t t = 0; t < triangleCount; ++t) {
-            uint32_t i0 = mesh->cpuIndices[t * 3 + 0];
-            uint32_t i1 = mesh->cpuIndices[t * 3 + 1];
-            uint32_t i2 = mesh->cpuIndices[t * 3 + 2];
+            int64_t i0 = meshIndices[t * 3 + 0];
+            int64_t i1 = meshIndices[t * 3 + 1];
+            int64_t i2 = meshIndices[t * 3 + 2];
 
-            const glm::vec3& p0 = mesh->cpuPositions[i0];
-            const glm::vec3& p1 = mesh->cpuPositions[i1];
-            const glm::vec3& p2 = mesh->cpuPositions[i2];
+            const glm::vec3& p0 = vertices[i0];
+            const glm::vec3& p1 = vertices[i1];
+            const glm::vec3& p2 = vertices[i2];
 
             size_t baseIdx = t * 3;
             (*positions)[baseIdx + 0] = {p0.x, p0.y, p0.z};

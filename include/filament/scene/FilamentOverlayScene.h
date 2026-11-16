@@ -27,11 +27,13 @@ class FilamentOverlayScene : public FilamentScene {
 
 public:
     FilamentOverlayScene(
+        lite::EngineThread* ownerThread,
         std::unique_ptr<lite::FilamentInstanceFactory> instanceFactory,
         filament::Renderer* filamentRenderer,
         filament::Scene* filamentScene,
         filament::View* view
     ) : FilamentScene(
+            ownerThread,
             std::move(instanceFactory),
             nullptr,            // sem UI: Scene::update e renderUI já são null-guarded
             filamentRenderer,

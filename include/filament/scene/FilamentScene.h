@@ -24,6 +24,7 @@ class FilamentScene : public lite::Scene<
 
 public:
     FilamentScene(
+        lite::EngineThread* ownerThread,
         std::unique_ptr<lite::FilamentInstanceFactory> instanceFactory,
         std::unique_ptr<lite::CEF_Filament_UIRendererThreaded> uiRenderer,
         filament::Renderer* filamentRenderer,
@@ -31,6 +32,7 @@ public:
         filament::View* view,
         filament::SwapChain* swapChain
     ): Scene(
+        ownerThread,
         std::move(instanceFactory),
         std::move(uiRenderer)
     ),  m_filamentRenderer(filamentRenderer)

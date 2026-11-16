@@ -73,3 +73,84 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 - **Código:** o `~SceneRenderer` de hoje chama `stop()` como "cinto de segurança".
 - **Lacuna:** o esqueleto da `ManagedEngineThread` não fala do destrutor. Opção levantada: chamar `stop()` no destrutor, como hoje.
 - **Situação:** sem resposta; não impeditivo. Sem destrutor próprio: destruir a thread sem `stop()` encerra o processo (`std::thread` ainda joinable).
+
+---
+
+## Fase 2
+
+> As lacunas foram perguntadas ao Pedro antes da implementação (2026-11-15), em três rodadas, e ele respondeu todas.
+>
+> **Nota, sem pergunta porque decorre do handoff:** o ponteiro de thread dona das Scenes "é preenchido pelo renderer, na Fase 3" (Parte 5, Fase 2, item 1), e o renderer só vira `EngineThread` na Fase 3. Por isso, na Fase 2, quem constrói objeto de runtime fora da factory passa `nullptr` como thread dona: o `FilamentSceneRenderer` (Scene principal e câmera) e o `FilamentGizmoSystem` (cena de overlay e raiz do gizmo). O construtor da `EngineThreadBounded` registra o objeto na dona, então o app quebra na primeira criação de objeto até a Fase 3, o que a D64 admite ("o app pode ficar quebrado no meio do caminho").
+
+### DV-12 — Os dois ids do `Asset3dInstance` até a Fase 3
+- **Handoff (D51, D62; Fase 3, item 2):** o `Asset3dInstance` herda a `EngineThreadBounded`, cujo id vem do contador da thread dona; o `m_lastId` só sai das Scenes na Fase 3.
+- **Código:** o `Asset3dInstance` já tinha `m_id`/`getId`/`setId`, a numeração da Scene usada por `get`, `getNode`, `instantiate` e pelo mapper do DTO.
+- **Resposta do Pedro (2026-11-15):** "Manter os dois até a Fase 3".
+- **Feito:** o `getId`/`setId` do `Asset3dInstance` (id da Scene) continua e esconde o `getId` da base; a cópia leva esse id. A unificação e a DV-06 ficam para a Fase 3.
+
+### DV-13 — Como a factory recebe a thread dona
+- **Handoff (Fase 2, item 1):** "A factory e a Scene passam esse ponteiro aos nós que criam."
+- **Lacuna:** o handoff não diz como a factory recebe o ponteiro.
+- **Resposta do Pedro (2026-11-15):** "Parâmetro do instantiateAsset".
+- **Feito:** novo parâmetro `EngineThread* ownerThread` (o último) em `Asset3dInstanceFactory::instantiateAsset` (core) e na `FilamentInstanceFactory`. A Scene passa o próprio `m_ownerThread`, e o `processNode` o repassa a todos os nós.
+
+### DV-14 — Referência da Scene dona: `const void*`, preenchida pela Scene
+- **Handoff (D52; Fase 2, item 2):** cada `Asset3dInstance` guarda a referência da Scene dona, "preenchida na instanciação (raiz e filhos)".
+- **Lacuna:** o `Asset3dInstance<Transform>` não consegue nomear o tipo `Scene<...>` (o template seria circular), e o `FindCommand::sceneFilter` também é `const void*`. Também não estava dito quem preenche: a Scene, percorrendo a árvore, ou a factory, por parâmetro.
+- **Resposta do Pedro (2026-11-15):** "Essa questão da referência ficar como const void* é muito estranha. Pode seguir assim mas deixe um memory avisando que isso precisa de atenção e com bastante relevância." Para o preenchimento: "A Scene percorre a árvore", com "A factory por parâmetro" registrada na memória como alternativa.
+- **Feito:**
+  - `getOwnerScene()`/`setOwnerScene(const void*)` no `Asset3dInstance`.
+  - No `Scene::instantiate`, o `assignOwnerScene` grava `this` na raiz e em todos os filhos, como o `assignChildIds`.
+  - A referência fica nula fora de uma Scene (câmera, raiz do gizmo) e nas cópias, porque a §3.6 não a lista entre o que a cópia leva.
+  - Memória de alta relevância: `scene-owner-reference-const-void.md`.
+  - A DV-04 (como o flush lê a referência) continua INDEFINIDA até a Fase 3.
+
+### DV-15 — Estrutura da cópia profunda
+- **Handoff (§3.6, R26; Fase 2, item 4):** cópia profunda; `parentWorld` só no nó do topo; os filhos copiados ligados pelo `setParent` dos transitórios.
+- **Lacuna:** o handoff não diz onde fica a recursão nem como o topo se distingue dos descendentes.
+- **Resposta do Pedro (2026-11-15):** "copy() em cada classe concreta".
+- **Feito:**
+  - Sem método novo. Cada classe concreta (`FilamentAsset3dInstance`, `FilamentMeshAsset3dInstance` e `FilamentCameraAsset3dInstance`) copia a si mesma, sempre com o próprio `parentWorld`, que é o mundo do `Node::parent` do original.
+  - Os filhos entram por `child->copy()` + `setParent` + `addChild`.
+  - Abaixo do topo, o `parentWorld` é capturado mas ignorado, porque o encadeamento tem precedência.
+  - O laço dos filhos se repete nas três classes.
+
+### DV-16 — `TransientTransform`: todos os getters e setters
+- **Handoff (Parte 4; Fase 2, item 3):** o `TransientTransform` sobrescreve todos os getters e setters, sobre `m_local`, sem o `TransformManager`.
+- **Código:** só os 4 métodos de matriz tocam o `TransformManager`. Posição, rotação e escala da `FilamentAsset3dTransform` só chamam esses 4, que são virtuais, pelo `modifyComponent` privado.
+- **Resposta do Pedro (2026-11-15):** "Todos, modifyComponent protegido".
+- **Feito:**
+  - Os 10 métodos foram sobrescritos, além do `setParent`.
+  - O `modifyComponent` passou a protegido, e os setters de posição, rotação e escala o reaproveitam.
+  - Os getters correspondentes reaproveitam os da base, que só leem a matriz pelos virtuais (o mesmo critério de reaproveitar).
+  - Os 4 de matriz operam sobre `m_local` e o mundo do pai.
+
+### DV-17 — Estado da câmera no original
+- **Handoff (D34, D50; Fase 2, item 5):** estado transitório na cópia (eye, target, fov, aspect, near, far); o `applyChanges` chama `lookAt`/`setProjection`.
+- **Código:** o original não guardava target, fov, aspect, near nem far, porque o `lookAt` e o `setProjection` iam direto para a `filament::Camera` (o eye é a posição do transform). O `copy()` não tinha de onde copiá-los.
+- **Resposta do Pedro (2026-11-15):** "Campos também no original".
+- **Feito:**
+  - O original guarda `m_target`, `m_fovDegrees`, `m_aspect`, `m_near` e `m_far`, gravados pelo próprio `lookAt`/`setProjection`. O valor inicial é zero até a primeira chamada, e o eye continua sendo a posição do transform.
+  - Na cópia, `lookAt`/`setProjection` só gravam os campos, e `getViewMatrix`/`getProjectionMatrix`/`getFieldOfViewInRadians` calculam a partir deles com glm (`lookAt`/`perspective`).
+  - O `applyChanges` aplica nome, local e visível. Refaz o `lookAt(target)` se o local (eye) ou o alvo mudou, e o `setProjection` se a projeção mudou.
+
+### DV-18 — `m_parent` do `TransientTransform` não-const
+- **Handoff (Parte 4, esqueleto):** `const Asset3dTransform* m_parent`, com o mundo calculado por `m_parent->getWorldMatrix()`.
+- **Código:** os getters de `Asset3dTransform` não são const, então a chamada pelo ponteiro const não compila.
+- **Resposta do Pedro (2026-11-15):** "m_parent não-const".
+- **Feito:** o membro passou a `Asset3dTransform* m_parent`. O `const_cast` acontece uma vez só, no `setParent`, que mantém a assinatura const da interface.
+
+### DV-19 — Geometria do mesh: o wireframe pelos getters e os `cpu*` removidos
+- **Handoff (D56):** "No `copy()` de `FilamentMeshAsset3dInstance`, copiar `cpuPositions`, `cpuNormals`, `cpuIndices`, `boundsMin`, `boundsMax` e `m_boundsSet`, do jeito que estão."
+- **Pedido do Pedro, fora do handoff (2026-11-16, durante a avaliação da Fase 2):**
+  1. "troque o uso do cpu<etc> pelos getters de MeshAsset3dInstance", no `FilamentWireframeSystem`, com TODO e memória sobre o custo da cópia;
+  2. depois, "remova os cpu<etc>. Essa mudança vai ser incluída nessa fase".
+- **Perguntas e respostas:**
+  - O texto pedido para o TODO e a memória do wireframe foi "revisar para talvez passar por valor, já que a instância ali muito provavelmente vai ser uma cópia". Perguntei se a revisão era "por valor" ou "por referência" (os getters já devolvem por valor) e se a instância ali é cópia ou original (a §3.13 diz original). Resposta: sem preferência nos dois. O texto ficou como ele escreveu, e os dois pontos ficaram em aberto na memória `wireframe-getters-copy-cost.md`.
+  - Sem os `cpu*`, onde a geometria fica e como a factory a preenche: "Privada + setGeometry".
+  - Em que commit o ajuste entra: "Junto da Fase 2".
+- **Feito:**
+  - O `FilamentWireframeSystem` lê por `getVertex()`/`getIndex()`, com índices locais em `int64_t` e o TODO do custo da cópia.
+  - `cpuPositions`, `cpuNormals` e `cpuIndices` saíram. A geometria passou para `m_positions`, `m_normals` e `m_indices`, privados e com os mesmos tipos, e só sai pelos getters. A factory preenche por `setGeometry(positions, normals, indices)`.
+  - A cópia da D56 copia os membros privados, com o mesmo TODO.
+  - `boundsMin`/`boundsMax` continuam públicos, porque ficaram fora do pedido.

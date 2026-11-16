@@ -82,7 +82,8 @@ void FilamentInstanceFactory::flushDeletedFilament3dAssets()
 std::unique_ptr<FilamentAsset3dInstance> FilamentInstanceFactory::instantiateAsset(
     const Asset3dData& rootNode,
     FilamentAsset3dTransform rootTransform,
-    const std::vector<std::unique_ptr<MaterialData>>& materials
+    const std::vector<std::unique_ptr<MaterialData>>& materials,
+    EngineThread* ownerThread
 ) {
     if (!m_baseMaterial) {
         std::cerr << "FilamentInstanceFactory: No base material available" << std::endl;
@@ -96,7 +97,7 @@ std::unique_ptr<FilamentAsset3dInstance> FilamentInstanceFactory::instantiateAss
 
     rootTransform.of(rootEntity);
 
-    auto instance = std::make_unique<FilamentAsset3dInstance>(rootEntity, rootTransform);
+    auto instance = std::make_unique<FilamentAsset3dInstance>(ownerThread, rootEntity, rootTransform);
     instance->name = rootNode.name;
     instance->getTransform()->setLocalMatrix(rootNode.localTransform);
 
@@ -110,7 +111,7 @@ std::unique_ptr<FilamentAsset3dInstance> FilamentInstanceFactory::instantiateAss
     }
 
     // Process node hierarchy recursively - creates FilamentMeshAsset3dInstance for meshes
-    processNode(rootNode, *instance, materialMap);
+    processNode(rootNode, *instance, materialMap, ownerThread);
 
     // // Count total meshes created
     // size_t meshCount = 0;
@@ -206,7 +207,8 @@ void FilamentInstanceFactory::destroyFilament3dAsset(lite::FilamentAsset3dInstan
 void FilamentInstanceFactory::processNode(
     const Asset3dData& node,
     Asset3dInstance<FilamentAsset3dTransform>& parentInstance,
-    const std::unordered_map<std::string, filament::MaterialInstance*>& materialMap
+    const std::unordered_map<std::string, filament::MaterialInstance*>& materialMap,
+    EngineThread* ownerThread
 ) {
     auto& transformManager = m_engine->getTransformManager();
 
@@ -235,15 +237,13 @@ void FilamentInstanceFactory::processNode(
         const MeshAsset3dData& mesh = static_cast<const MeshAsset3dData&>(node);
 
         // Create mesh instance as child
-        auto* meshInstance = new FilamentMeshAsset3dInstance(m_engine, m_scene);
+        auto* meshInstance = new FilamentMeshAsset3dInstance(ownerThread, m_engine, m_scene);
         parentInstance.addChild(meshInstance);
         meshInstance->name = mesh.name;
         meshInstance->materialName = mesh.materialName;
         
         // Store CPU-side data for wireframe/debug rendering
-        meshInstance->cpuPositions = mesh.positions;
-        meshInstance->cpuNormals = mesh.normals;
-        meshInstance->cpuIndices = mesh.indices;
+        meshInstance->setGeometry(mesh.positions, mesh.normals, mesh.indices);
         meshInstance->boundsMin = mesh.boundsMin;
         meshInstance->boundsMax = mesh.boundsMax;
         
@@ -296,7 +296,7 @@ void FilamentInstanceFactory::processNode(
 
         // Process children of this mesh node (if any)
         for (const auto& child : node.children) {
-            processNode(*child, *meshInstance, materialMap);
+            processNode(*child, *meshInstance, materialMap, ownerThread);
         }
     } else {
         // Non-mesh node - create intermediate FilamentAsset3dInstance to maintain hierarchy
@@ -310,6 +310,7 @@ void FilamentInstanceFactory::processNode(
             currentNodeTransform.setLocalMatrix(node.localTransform);
 
             auto* intermediateInstance = new FilamentAsset3dInstance(
+                ownerThread,
                 intermediateEntity,
                 currentNodeTransform 
             );  
@@ -323,12 +324,12 @@ void FilamentInstanceFactory::processNode(
 
             // Process children recursively
             for (const auto& child : node.children) {
-                processNode(*child, *intermediateInstance, materialMap);
+                processNode(*child, *intermediateInstance, materialMap, ownerThread);
             }
         } else {
             // Skip this empty node, process children directly on parent
             for (const auto& child : node.children) {
-                processNode(*child, parentInstance, materialMap);
+                processNode(*child, parentInstance, materialMap, ownerThread);
             }
         }
     }

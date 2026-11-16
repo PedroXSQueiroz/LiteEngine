@@ -43,12 +43,16 @@ namespace lite
         using SceneAsset3dFactory = InstanceFactory;
         using SceneUIRenderer = UIRenderer; 
 
+        // ownerThread: thread dona, imutável depois da construção [D68]. Quem a
+        // preenche é o renderer, na Fase 3; até lá, chega nula.
         Scene(
+            EngineThread* ownerThread,
             std::unique_ptr<InstanceFactory> asset3dFactory,
             std::unique_ptr<UIRenderer> uiRenderer
         )
         : m_asset3dFactory(std::move(asset3dFactory))
         , m_uiRenderer(std::move(uiRenderer))
+        , m_ownerThread(ownerThread)
         , m_systems(std::vector<std::unique_ptr<SceneScopeSystem>>()){}
 
         // deepIds: quando true, TODOS os nós da árvore instanciada recebem ids
@@ -278,7 +282,7 @@ namespace lite
             }
 
             for (auto& entry : batch) {
-                Asset3DReference instance = m_asset3dFactory->instantiateAsset(*entry.data, entry.transform, entry.materials);
+                Asset3DReference instance = m_asset3dFactory->instantiateAsset(*entry.data, entry.transform, entry.materials, m_ownerThread);
                 {
                     std::lock_guard<std::mutex> lock(m_instancesMutex);
                     if (instance) {
@@ -289,6 +293,8 @@ namespace lite
                         if (entry.deepIds) {
                             assignChildIds(*instance);
                         }
+                        // [D52/DV-14] Esta Scene como dona da raiz e de todos os filhos.
+                        assignOwnerScene(*instance);
                     }
                     m_3dInstances.emplace(entry.id, std::move(instance));
                 }
@@ -322,6 +328,19 @@ namespace lite
             }
         }
 
+        // [D52/DV-14] Grava esta Scene como dona em toda a subárvore (raiz e
+        // filhos). Chamado no instantiate, junto do assignChildIds.
+        void assignOwnerScene(Node& node) {
+            if (auto* instance = dynamic_cast<Asset3dInstance<TransformType>*>(&node)) {
+                instance->setOwnerScene(this);
+            }
+            for (auto& child : node.children) {
+                assignOwnerScene(*child);
+            }
+        }
+
+        // [D68] Thread dona, imutável depois da construção.
+        EngineThread* const m_ownerThread;
         int m_lastId = 0;
         std::vector<std::unique_ptr<SceneScopeSystem>> m_systems;
         std::vector<CreationEntry> m_creatingObjects;

@@ -75,6 +75,7 @@ bool FilamentGizmoSystem::initializeOverlay() {
     // --- Cena de overlay: factory própria apontada para a filament::Scene do
     // gizmo, então tudo que ela instancia já nasce no overlay.
     m_gizmoScene = std::make_unique<FilamentOverlayScene>(
+        nullptr,    // [Fase 2] thread dona: preenchida na Fase 3 (D68)
         std::make_unique<FilamentInstanceFactory>(m_engine, m_filamentScene),
         renderer,
         m_filamentScene,
@@ -99,6 +100,7 @@ std::unique_ptr<MeshAsset3dInstance<FilamentAsset3dTransform>> FilamentGizmoSyst
     transformManager.create(m_rootEntity);
 
     auto root = std::make_unique<FilamentMeshAsset3dInstance>(
+        nullptr,    // [Fase 2] thread dona: chega na Fase 3, quando a raiz passa a ser criada no setup do renderer (D66)
         m_engine,
         m_gizmoScene.get()->getFilamentScene()
     );

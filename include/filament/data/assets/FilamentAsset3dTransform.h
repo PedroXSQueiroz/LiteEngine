@@ -49,7 +49,13 @@ public:
     virtual bool setParent(const Asset3dTransform* parentTransform) override;
 
 
-private:
+protected:
+    // [D50] Para o TransientTransform (transform das cópias): sem
+    // TransformManager (m_transformManager nulo) e sem entidade.
+    FilamentAsset3dTransform() = default;
+
+    // [DV-16] Protegido para os setters do TransientTransform: só passa pelos
+    // 4 métodos de matriz, que são virtuais.
     void modifyComponent(
         const glm::vec3* newPosition,
         const glm::quat* newRotation,
@@ -57,6 +63,7 @@ private:
         const bool isWorldSpace
     );
 
+private:
     void assertEntity()
     {
         if(!this->m_entity.has_value())
@@ -65,7 +72,9 @@ private:
         }
     };
 
-    filament::TransformManager& m_transformManager;
+    // [D50] Ponteiro, e não referência, para existir o construtor protegido:
+    // nulo nas cópias.
+    filament::TransformManager* m_transformManager = nullptr;
     std::optional<utils::Entity> m_entity;
 };
 

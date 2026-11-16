@@ -12,7 +12,7 @@ FilamentAsset3dTransform::FilamentAsset3dTransform(
     filament::TransformManager& transformManager,
     std::optional<utils::Entity> entity
 )
-    : m_transformManager(transformManager)
+    : m_transformManager(&transformManager)
     , m_entity(entity)
 {
 }
@@ -83,29 +83,29 @@ glm::vec3 FilamentAsset3dTransform::getScale(bool isWorldSpace) {
 void FilamentAsset3dTransform::setLocalMatrix(const glm::mat4& matrix) {
     this->assertEntity();
     
-    auto instance = m_transformManager.getInstance(m_entity.value());
+    auto instance = m_transformManager->getInstance(m_entity.value());
     if (!instance) return;
 
     filament::math::mat4f mat;
     std::memcpy(&mat, glm::value_ptr(matrix), sizeof(float) * 16);
-    m_transformManager.setTransform(instance, mat);
+    m_transformManager->setTransform(instance, mat);
 }
 
 void FilamentAsset3dTransform::setWorldMatrix(const glm::mat4& matrix) {
     this->assertEntity();
 
-    auto instance = m_transformManager.getInstance(m_entity.value());
+    auto instance = m_transformManager->getInstance(m_entity.value());
     if (!instance) return;
 
     // Filament só tem setter LOCAL → converte world → local:
     //   local = inverse(parentWorld) · world
     glm::mat4 localMatrix = matrix;
 
-    utils::Entity parent = m_transformManager.getParent(instance);
+    utils::Entity parent = m_transformManager->getParent(instance);
     if (!parent.isNull()) {                 // tem pai → não é raiz
-        auto parentInstance = m_transformManager.getInstance(parent);
+        auto parentInstance = m_transformManager->getInstance(parent);
         if (parentInstance) {
-            const auto& pw = m_transformManager.getWorldTransform(parentInstance);
+            const auto& pw = m_transformManager->getWorldTransform(parentInstance);
             glm::mat4 parentWorld;
             std::memcpy(glm::value_ptr(parentWorld), &pw, sizeof(float) * 16);
             localMatrix = glm::inverse(parentWorld) * matrix;
@@ -118,10 +118,10 @@ void FilamentAsset3dTransform::setWorldMatrix(const glm::mat4& matrix) {
 glm::mat4 FilamentAsset3dTransform::getLocalMatrix() {
     this->assertEntity();
     
-    auto instance = m_transformManager.getInstance(m_entity.value());
+    auto instance = m_transformManager->getInstance(m_entity.value());
     if (!instance) return glm::mat4(1.0f);
 
-    const auto& filamentMat = m_transformManager.getTransform(instance);
+    const auto& filamentMat = m_transformManager->getTransform(instance);
     glm::mat4 result;
     std::memcpy(glm::value_ptr(result), &filamentMat, sizeof(float) * 16);
     return result;
@@ -130,10 +130,10 @@ glm::mat4 FilamentAsset3dTransform::getLocalMatrix() {
 glm::mat4 FilamentAsset3dTransform::getWorldMatrix() {
     this->assertEntity();
     
-    auto instance = m_transformManager.getInstance(m_entity.value());
+    auto instance = m_transformManager->getInstance(m_entity.value());
     if (!instance) return glm::mat4(1.0f);
 
-    const auto& filamentMat = m_transformManager.getWorldTransform(instance);
+    const auto& filamentMat = m_transformManager->getWorldTransform(instance);
     glm::mat4 result;
     std::memcpy(glm::value_ptr(result), &filamentMat, sizeof(float) * 16);
     return result;
@@ -142,10 +142,10 @@ glm::mat4 FilamentAsset3dTransform::getWorldMatrix() {
 bool FilamentAsset3dTransform::setParent(const Asset3dTransform* parentTransform) {
     
     const FilamentAsset3dTransform* filamentParentTrans = dynamic_cast<const FilamentAsset3dTransform*>(parentTransform);
-    auto thisInstance = m_transformManager.getInstance(m_entity.value());
-    auto parentInstance = m_transformManager.getInstance(filamentParentTrans->m_entity.value());
+    auto thisInstance = m_transformManager->getInstance(m_entity.value());
+    auto parentInstance = m_transformManager->getInstance(filamentParentTrans->m_entity.value());
     
-    m_transformManager.setParent(thisInstance, parentInstance);
+    m_transformManager->setParent(thisInstance, parentInstance);
 
     return true;
 }

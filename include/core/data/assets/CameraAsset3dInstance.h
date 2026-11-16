@@ -13,6 +13,10 @@ namespace lite {
 template<TransformConcept Transform>
 class CameraAsset3dInstance : public Asset3dInstance<Transform> {
 public:
+    // Original: recebe a thread dona [D62].
+    explicit CameraAsset3dInstance(EngineThread* ownerThread)
+        : Asset3dInstance<Transform>(ownerThread) {}
+
     virtual ~CameraAsset3dInstance() = default;
 
     // View matrix (computed from lookAt or transform)
@@ -30,6 +34,12 @@ public:
 
     // Projection setup
     virtual void setProjection(float fovDegrees, float aspect, float near, float far) = 0;
+
+protected:
+    // Cópia [D15]: a base copia o que é comum; o estado da câmera fica com a
+    // classe concreta.
+    CameraAsset3dInstance(const CameraAsset3dInstance& original, CopyTag tag)
+        : Asset3dInstance<Transform>(original, tag) {}
 };
 
 } // namespace lite

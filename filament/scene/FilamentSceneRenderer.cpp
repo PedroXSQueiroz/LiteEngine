@@ -103,6 +103,7 @@ bool FilamentSceneRenderer::setup() {
     // --- Scene + factory + UI ---
     filament::Scene* fScene = m_engine->createScene();
     m_scene = std::make_unique<FilamentScene>(
+        nullptr,    // [Fase 2] thread dona: o renderer só a preenche na Fase 3 (D68)
         std::make_unique<FilamentInstanceFactory>(m_engine, fScene),
         std::make_unique<CEF_Filament_UIRendererThreaded>(m_engine, m_width, m_height),
         m_engine->createRenderer(),
@@ -116,7 +117,8 @@ bool FilamentSceneRenderer::setup() {
     m_scene->getCurrentUI()->createFilamentResources();
 
     // --- Camera ---
-    m_camera = std::make_unique<FilamentCameraAsset3dInstance>(m_engine);
+    // [Fase 2] Thread dona nula até a Fase 3, quando o renderer vira a SceneRendererThread.
+    m_camera = std::make_unique<FilamentCameraAsset3dInstance>(nullptr, m_engine);
 
     // --- View setup ---
     auto* view = m_scene->getFilamentView();

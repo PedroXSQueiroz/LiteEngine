@@ -14,6 +14,10 @@ namespace lite {
 template<TransformConcept Transform>
 class MeshAsset3dInstance : public Asset3dInstance<Transform> {
 public:
+    // Original: recebe a thread dona [D62].
+    explicit MeshAsset3dInstance(EngineThread* ownerThread)
+        : Asset3dInstance<Transform>(ownerThread) {}
+
     ~MeshAsset3dInstance() override = default;
 
     bool isMesh() const override { return true; }
@@ -58,6 +62,12 @@ public:
 
     // Material name reference (for lookup)
     std::string materialName;
+
+protected:
+    // Cópia [D15]: leva o materialName, que o mapper do DTO lê (D59).
+    MeshAsset3dInstance(const MeshAsset3dInstance& original, CopyTag tag)
+        : Asset3dInstance<Transform>(original, tag)
+        , materialName(original.materialName) {}
 
 private:
     // Expande [mn, mx] com a AABB de cada mesh descendente de `node`, trazida

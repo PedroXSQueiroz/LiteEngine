@@ -22,10 +22,13 @@ using TransformType = Transform;
     virtual ~Asset3dInstanceFactory() = default;
 
     // Create GPU resources from node tree and materials
+    // ownerThread: thread dona dos nós criados (raiz e filhos), passada pela
+    // Scene [D62/DV-13].
     virtual std::unique_ptr<Asset> instantiateAsset(
         const Asset3dData& rootNode,
         Transform transform,
-        const std::vector<std::unique_ptr<MaterialData>>& materials
+        const std::vector<std::unique_ptr<MaterialData>>& materials,
+        EngineThread* ownerThread
     ) = 0;
 
     // Destroy an instance and release GPU resources

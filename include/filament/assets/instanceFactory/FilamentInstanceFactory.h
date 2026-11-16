@@ -30,7 +30,8 @@ public:
     std::unique_ptr<FilamentAsset3dInstance> instantiateAsset(
         const Asset3dData& rootNode,
         FilamentAsset3dTransform transform,
-        const std::vector<std::unique_ptr<MaterialData>>& materials
+        const std::vector<std::unique_ptr<MaterialData>>& materials,
+        EngineThread* ownerThread
     ) override;
 
     bool destroyAsset(FilamentAsset3dInstance *instance) override;
@@ -60,10 +61,12 @@ private:
     filament::MaterialInstance* createMaterialInstance(const MaterialData& matData);
 
     // Process a node recursively and create instance hierarchy
+    // ownerThread: repassada a todos os nós criados [D62/DV-13].
     void processNode(
         const Asset3dData& node,
         Asset3dInstance<FilamentAsset3dTransform>& parentInstance,
-        const std::unordered_map<std::string, filament::MaterialInstance*>& materialMap
+        const std::unordered_map<std::string, filament::MaterialInstance*>& materialMap,
+        EngineThread* ownerThread
     );
 
     // GLM to Filament type conversions
