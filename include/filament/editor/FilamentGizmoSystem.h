@@ -26,16 +26,17 @@ public:
     explicit FilamentGizmoSystem(GizmoParts parts);
     ~FilamentGizmoSystem() override = default;
 
-    // [§3.10, D70] A CÓPIA do ViewportConfig (o tamanho da view, para o raio).
-    // Buscada na tarefa de setup da SceneThread (Fase 5, item 5) e emprestada.
-    void setViewportConfig(ViewportConfig* viewport) { m_viewportConfig = viewport; }
+    // [§3.10, D70; DV-43] A CÓPIA do ViewportConfig (o tamanho da view, para o
+    // raio). O gizmo possui a sua (Pedro: "a posse vá para os systems");
+    // entregue pela tarefa de setup da SceneThread (Fase 5, item 5).
+    void setViewportConfig(std::unique_ptr<ViewportConfig> viewport) { m_viewportConfig = std::move(viewport); }
 
 protected:
     int createPart(const Asset3dData& data, const std::vector<std::unique_ptr<MaterialData>>& materials) override;
     glm::vec2 viewportSize() const override;
 
 private:
-    ViewportConfig* m_viewportConfig = nullptr;
+    std::unique_ptr<ViewportConfig> m_viewportConfig;   // [DV-43] possuída
 };
 
 } // namespace lite

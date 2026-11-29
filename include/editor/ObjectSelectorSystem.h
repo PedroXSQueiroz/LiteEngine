@@ -69,12 +69,14 @@ public:
 
     // Nó de cena da câmera — posição/view vêm da world matrix do nó (nunca da
     // view do renderer); só a projeção usa o contrato CameraAsset3dInstance.
+    // [DV-43] A cópia da câmera, emprestada da navegação, que a possui.
     void setCamera(CameraAsset3dInstance<TransformType>* camera) { m_camera = camera; }
 
-    // [§3.9, D46] A CÓPIA do HighlightSet: a seleção escreve nela os ids
-    // selecionados e a comita no lote do update. Buscada na tarefa de setup da
-    // SceneThread (Fase 5, item 5) e emprestada.
-    void setHighlightSet(HighlightSet* highlightSet) { m_highlightSet = highlightSet; }
+    // [§3.9, D46; DV-43] A CÓPIA do HighlightSet: a seleção escreve nela os ids
+    // selecionados e a comita no lote do update. A seleção a possui porque só
+    // ela escreve (Pedro: "a posse vá para os systems"). Entregue pela tarefa de
+    // setup da SceneThread (Fase 5, item 5).
+    void setHighlightSet(std::unique_ptr<HighlightSet> highlightSet) { m_highlightSet = std::move(highlightSet); }
 
     // [DV-33] "Posso fazer o picking?" (Pedro: "Predicado injetado"). O
     // configurer o monta na Fase 7 olhando o gizmo: o picking só roda se o
@@ -474,8 +476,8 @@ private:
     // o mesh atingido pode ser filho dentro de uma cópia profunda.
     std::vector<std::unique_ptr<EngineThreadBounded>> m_selectionCopies;
 
-    // A cópia do HighlightSet (emprestada).
-    HighlightSet* m_highlightSet = nullptr;
+    // [DV-43] A cópia do HighlightSet, possuída pela seleção.
+    std::unique_ptr<HighlightSet> m_highlightSet;
 
     // [DV-33] "Posso fazer o picking?", consultado no onFrameBegin (DV-39).
     std::function<bool()> m_isPickingAllowed;

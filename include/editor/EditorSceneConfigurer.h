@@ -106,7 +106,7 @@ namespace lite{
 
         virtual std::unique_ptr<ObjectSelectorSystem<SceneType, TransformType>> getObjectSelectorSystem() = 0;
 
-        virtual std::unique_ptr<EditorNavigationSystem> getNavigationSystem() = 0;
+        virtual std::unique_ptr<EditorNavigationSystem<TransformType>> getNavigationSystem() = 0;   // [DV-41] template
         
         SceneRenderer<SceneType, CameraType>* m_renderer;
         //--------------------------------------------------------------------------------------------------------

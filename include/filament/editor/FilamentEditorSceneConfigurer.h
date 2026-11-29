@@ -19,6 +19,8 @@
 #include <editor/WireframeSystem.h>
 #include <editor/ObjectSelectorSystem.h>
 #include <editor/systems/EditorNavigationSystem.h>
+#include <core/scene/HighlightSet.h>
+#include <core/scene/config/ViewportConfig.h>
 
 namespace lite{
 
@@ -55,6 +57,77 @@ namespace lite{
         m_uiInstance(uiInstance)
         {};
 
+        // [Fase 5, item 5; §3.3; DV-42, DV-43] A tarefa de setup da SceneThread,
+        // que o configurer registra na Fase 7 (addSetupTask). Roda na SceneThread:
+        //   1. find com espera de cada cópia, no renderer, que está no laço de
+        //      pré-início com flush (D67);
+        //   2. cada cópia vai para o system que a possui (Pedro: "a posse vá
+        //      para os systems"): a câmera para a navegação, que escreve nela; o
+        //      HighlightSet para o selector; um ViewportConfig para o selector e
+        //      outro para o gizmo, que só leem;
+        //   3. o selector e o gizmo pegam a câmera emprestada da navegação. Sem
+        //      navegação, ninguém possui a câmera, e eles ficam sem ela;
+        //   4. o gizmo se cria (createGizmo, DV-30 e DV-34) na cena de overlay.
+        void setupSceneThreadCopies(
+                FilamentObjectSelectorSystem* selector
+            ,   FilamentGizmoSystem* gizmo
+            ,   EditorNavigationSystem<FilamentAsset3dTransform>* navigation
+        ) {
+            // [§3.7] Objetos fora de uma Scene: find sem filtro, direto na dona.
+            auto findCopy = [this](std::function<bool(EngineThreadBounded*)> isWanted) -> std::unique_ptr<EngineThreadBounded> {
+                FindCommand command;
+                command.match = [isWanted](EngineThreadBounded* object) {
+                    return !object->isDeleted() && isWanted(object);   // [R5] isDeleted() primeiro
+                };
+                command.promise = std::make_shared<std::promise<CopyList>>();
+                std::future<CopyList> found = command.promise->get_future();
+                m_renderer->enqueue(std::move(command));
+                try {
+                    // [§3.2] A SceneThread pode esperar o renderer.
+                    CopyList copies = found.get();
+                    for (std::unique_ptr<EngineThreadBounded>& copy : copies) {
+                        if (copy) return std::move(copy);
+                    }
+                } catch (const std::future_error&) {
+                    // [D54] O renderer parou: a promise foi quebrada.
+                }
+                return nullptr;
+            };
+
+            auto isCamera = [](EngineThreadBounded* object) { return dynamic_cast<FilamentCameraAsset3dInstance*>(object) != nullptr; };
+            auto isViewport = [](EngineThreadBounded* object) { return dynamic_cast<ViewportConfig*>(object) != nullptr; };
+            auto isHighlight = [](EngineThreadBounded* object) { return dynamic_cast<HighlightSet*>(object) != nullptr; };
+
+            if (navigation) {
+                navigation->setCamera(takeCopyAs<CameraAsset3dInstance<FilamentAsset3dTransform>>(findCopy(isCamera)));
+            }
+            CameraAsset3dInstance<FilamentAsset3dTransform>* camera = navigation ? navigation->getCamera() : nullptr;
+
+            if (selector) {
+                selector->setCamera(camera);
+                selector->setViewportConfig(takeCopyAs<ViewportConfig>(findCopy(isViewport)));
+                selector->setHighlightSet(takeCopyAs<HighlightSet>(findCopy(isHighlight)));
+            }
+            if (gizmo) {
+                gizmo->setCamera(camera);
+                gizmo->setViewportConfig(takeCopyAs<ViewportConfig>(findCopy(isViewport)));
+                // A cena de overlay é do renderer (DV-30); o create e o find dela
+                // podem ser chamados de outra thread (D68).
+                gizmo->createGizmo(static_cast<FilamentSceneRenderer*>(m_renderer)->getOverlayScene());
+            }
+        }
+
+    private:
+        // [DV-43] A cópia chega do find como EngineThreadBounded; a posse passa
+        // para o tipo do system que a guarda. Nula se o tipo não bate.
+        template <typename CopyType>
+        static std::unique_ptr<CopyType> takeCopyAs(std::unique_ptr<EngineThreadBounded> copy) {
+            auto* typed = dynamic_cast<CopyType*>(copy.get());
+            if (!typed) return nullptr;
+            copy.release();
+            return std::unique_ptr<CopyType>(typed);
+        }
+
     private:
         //--------------------------------------------------------------------------------------------------------
         //SYSTEMS
@@ -87,10 +160,10 @@ namespace lite{
                 std::make_unique<lite::FilamentGizmoSystem>(
                     std::move(gizmo)
                 );
-            // TODO [Fase 7]: a câmera e o ViewportConfig do gizmo são as CÓPIAS
-            // buscadas na tarefa de setup da SceneThread (§3.10); o original do
-            // renderer não pode ser lido de lá (R1). A mesma tarefa chama o
-            // createGizmo com o m_renderer->getOverlayScene() (DV-30).
+            // [DV-42] A câmera e o ViewportConfig do gizmo são as CÓPIAS que o
+            // setupSceneThreadCopies (tarefa de setup da SceneThread) entrega; ele
+            // também chama o createGizmo. O original do renderer não pode ser lido
+            // de lá (R1). TODO [Fase 7]: registrar a tarefa.
             // gizmoSystem->setCamera(
             //     m_renderer->getCurrentCamera());
             // TODO [Fase 7]: o attachTo saiu da lógica (a cena principal é do render, D66).
@@ -116,26 +189,18 @@ namespace lite{
 
         virtual std::unique_ptr<ObjectSelectorSystem<FilamentScene, FilamentAsset3dTransform>> getObjectSelectorSystem() override {
             std::unique_ptr<FilamentObjectSelectorSystem> objectSelector = std::make_unique<FilamentObjectSelectorSystem>();
-            objectSelector->setCamera(m_renderer->getCurrentCamera());
+            // [DV-42] A câmera do selector é a CÓPIA que o setupSceneThreadCopies
+            // entrega; o original do renderer não pode ser lido da SceneThread (R1).
+            // objectSelector->setCamera(m_renderer->getCurrentCamera());
             objectSelector->attachTo(m_renderer->getScene());
 
             return objectSelector;
         };
 
-        virtual std::unique_ptr<EditorNavigationSystem> getNavigationSystem() override {
-            std::unique_ptr<EditorNavigationSystem> navigation = std::make_unique<EditorNavigationSystem>(
-                [&](glm::vec3 center, glm::vec3 offsetCenter, glm::vec3 offsetEye){
-                    // TODO [Fase 7]: o setCameraState saiu (D34); a navegação passa a
-                    // comitar numa cópia da câmera.
-                    // m_renderer->setCameraState(offsetEye, offsetEye + offsetCenter);
-
-                    return  m_renderer   
-                            ->getCurrentCamera()
-                            ->getTransform()
-                            ->getPosition();
-            });
-            
-            return navigation;
+        virtual std::unique_ptr<EditorNavigationSystem<FilamentAsset3dTransform>> getNavigationSystem() override {
+            // [DV-41] O callback saiu: a navegação escreve na cópia da câmera, que a
+            // tarefa de setup da SceneThread entrega (setupSceneThreadCopies).
+            return std::make_unique<EditorNavigationSystem<FilamentAsset3dTransform>>();
         };
 
         //--------------------------------------------------------------------------------------------------------

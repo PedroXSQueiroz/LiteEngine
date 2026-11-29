@@ -3,6 +3,7 @@
 #include <core/SceneScopeSystem.h>
 #include <core/threading/EngineThread.h>
 #include <core/threading/EngineThreadCommand.h>
+#include <core/input/InputActionEvent.h>
 #include <core/data/assets/Asset3dData.h>
 #include <core/data/assets/MeshAsset3dData.h>
 #include <core/data/assets/CameraAsset3dInstance.h>
@@ -29,9 +30,6 @@
 #include <utility>
 #include <vector>
 #include <ranges>
-
-#include <SDL.h>
-#include <SDL_syswm.h>
 
 namespace lite {
 
@@ -203,23 +201,37 @@ public:
         applyGizmoTransforms(m_currentCamPosition, m_currentCamRay);
     }
 
-    // [DV-30] Continua com SDL_Event até a Fase 4 (Pedro, 2026-11-17: "Manter
-    // o digestInput"); a troca pelos eventos dos binds vem com os binds.
-    void digestInput(SDL_Event ev, glm::vec2 pixel)
+    // [§3.10; DV-40] O movimento do ponteiro (Pedro: "Evento direto"), no lugar
+    // do SDL_Event: atualiza o raio do arrasto, que o onFrameBegin aplica. Roda
+    // na SceneThread, no flush (passo 5).
+    void onPointerMove(const InputActionEvent& event)
     {
+        if (!this->m_camera) return;
+
         m_currentCamPosition = this->m_camera->getTransform()->getPosition();
 
         m_currentCamRay = MathUtils::calcScreenPixelRay(
             this->m_camera,
-            pixel,
+            event.pointer,
             viewportSize(),
             10000.0f
         );
-        
+    }
+
+    // [§3.10, §3.9 passo 2; DV-40] O botão esquerdo, pressionar e soltar: o
+    // valor do bind diz qual (1 pressionado, 0 solto). Pressionar acha a peça e
+    // começa a ação; soltar termina. O gizmo trata o clique antes da seleção: o
+    // bind dele vem antes do bind do selector (configurer, Fase 7).
+    void onPointerButton(const InputActionEvent& event)
+    {
+        // O raio do pixel do clique, como o digestInput fazia em todo evento.
+        onPointerMove(event);
+        if (!this->m_camera) return;
+
         //------------------------------------------------------------------------------------------------
         //CLICK PRESSED
         //------------------------------------------------------------------------------------------------
-        if(ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT)
+        if(event.value.x != 0.0f)
         {
             
             // Meio-ângulo do cone de broad-phase = metade da abertura de lente
@@ -299,7 +311,7 @@ public:
             }
 
         }
-        else if(ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT)
+        else
         {
             m_gizmoAction = std::nullopt;
         }
@@ -802,8 +814,8 @@ protected:
     std::unique_ptr<SelectorType> m_selector;
     SceneType* m_overlayScene = nullptr;
 
-    // Cópia da câmera da cena 3D (emprestada; a posse é de quem a buscou,
-    // Fase 5, item 5). Agnóstica.
+    // [DV-43] Cópia da câmera da cena 3D, emprestada da navegação, que a possui.
+    // Agnóstica.
     CameraAsset3dInstance<TransformType>* m_camera = nullptr;
 
     glm::vec3 m_currentCamPosition { glm::vec3(0, 0, 0) }; 

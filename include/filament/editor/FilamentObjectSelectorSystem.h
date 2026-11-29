@@ -16,10 +16,10 @@ class FilamentObjectSelectorSystem
 public:
     ~FilamentObjectSelectorSystem() override = default;
 
-    // [§3.9, D70; DV-39] A CÓPIA do ViewportConfig (o tamanho da view, para o
-    // raio do clique), como no gizmo. Buscada na tarefa de setup da SceneThread
-    // (Fase 5, item 5) e emprestada.
-    void setViewportConfig(ViewportConfig* viewport) { m_viewportConfig = viewport; }
+    // [§3.9, D70; DV-39, DV-43] A CÓPIA do ViewportConfig (o tamanho da view,
+    // para o raio do clique), como no gizmo. A seleção possui a sua (Pedro: "a
+    // posse vá para os systems"); entregue pela tarefa de setup da SceneThread.
+    void setViewportConfig(std::unique_ptr<ViewportConfig> viewport) { m_viewportConfig = std::move(viewport); }
 
 protected:
     glm::vec2 viewportSize() const override {
@@ -29,7 +29,7 @@ protected:
     }
 
 private:
-    ViewportConfig* m_viewportConfig = nullptr;
+    std::unique_ptr<ViewportConfig> m_viewportConfig;   // [DV-43] possuída
 };
 
 } // namespace lite

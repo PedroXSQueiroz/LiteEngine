@@ -420,7 +420,8 @@ int main(int argc, char** argv){
     
     // TODO [Fase 7]: os systems saíram da Scene e vivem nas threads (D39); o
     // getSystemOfType não existe mais. A main vira lançadora e deixa de usá-los.
-    EditorNavigationSystem* navigation                                              = nullptr; // currentScene->getSystemOfType<EditorNavigationSystem>();
+    // TODO [Fase 7]: a navegação virou template e recebe os eventos dos binds (DV-40, DV-41).
+    // EditorNavigationSystem* navigation                                           = nullptr; // currentScene->getSystemOfType<EditorNavigationSystem>();
     GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>* gizmoSystem        = nullptr; // currentScene->getSystemOfType<lite::FilamentGizmoSystem>();
     ObjectSelectorSystem<FilamentScene, FilamentAsset3dTransform>* objectSelector   = nullptr; // currentScene->getSystemOfType<FilamentObjectSelectorSystem>();
     WireframeSystem<FilamentMeshAsset3dInstance>* wireframeSystem                   = nullptr; // currentScene->getSystemOfType<FilamentWireframeSystem>();
@@ -442,9 +443,9 @@ int main(int argc, char** argv){
         );
 
         while (SDL_PollEvent(&ev)) {
-            navigation->digestInputEvent(ev);
-            // TODO [Fase 4]: o gizmo é system da SceneThread (DV-30) e não pode ser
-            // chamado daqui; o digestInput(SDL_Event) fica até os binds da Fase 4.
+            // TODO [Fase 7]: a navegação e o gizmo recebem os eventos dos binds
+            // (DV-40); o digestInputEvent e o digestInput(SDL_Event) saíram.
+            // navigation->digestInputEvent(ev);
             // gizmoSystem->digestInput(ev, lastMousePosition);
 
             switch(ev.type)

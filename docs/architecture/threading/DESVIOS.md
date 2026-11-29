@@ -462,3 +462,67 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
   - `viewportSize()` virtual na base, com padrão 0,0, porque o gizmo instancia a base. O `FilamentObjectSelectorSystem` o sobrescreve com a cópia do ViewportConfig (`setViewportConfig`, tipo do core).
 - **Fica para as fases do plano:** o bind do clique e o handler que chama o `requestPick` (configurer, Fase 7); os finds das cópias da câmera e do ViewportConfig (Fase 5, item 5).
 - **Compilador:** o `pick` e o `findById` da DV-33 passaram a ser checados pelo build. O `onFrameBegin` os chama, e ele é virtual, instanciado com o `FilamentObjectSelectorSystem` que o configurer cria. O `createGizmo` (DV-30) continua sem chamador.
+
+---
+
+## Fase 5
+
+> As perguntas foram feitas antes da implementação (2026-11-29), e o Pedro respondeu todas. Os itens 1 (SceneThread, DV-30) e 3 (seleção, DV-33 e DV-39) já estavam feitos.
+
+### DV-40 — A entrada da navegação e do gizmo pelos eventos dos binds
+- **Lacuna:** como os handlers dos binds (lambdas do configurer, Fase 7) chegam aos systems, com a lógica neles (regra 7).
+- **Resposta do Pedro (2026-11-29):** "Faça Evento direto, mas deixe a outra ideia salva em um memory" (memória `system-input-intent-methods-idea.md`).
+- **Feito:** os systems recebem o `InputActionEvent`, e o handler só repassa.
+  - `EditorNavigationSystem`:
+    - `onLookToggle(evento)`: o botão direito; o valor diz se pressionou (1) ou soltou (0);
+    - `onLook(evento)`: o delta do mouse, que só vira olhar com o botão direito segurado (`VELOCITY_LOOK`, `MAX_PITCH`, como hoje);
+    - `onMovement(NAVIGATION_MOVEMENTS, evento)`: W/S/D/A/Espaço/Ctrl esquerdo. O enum é novo: FRONT, BACK, RIGHT, LEFT, UP, DOWN.
+  - `GizmoSystem`:
+    - `onPointerMove(evento)`: o raio do arrasto, pelo `event.pointer`;
+    - `onPointerButton(evento)`: o botão esquerdo. Pressionar acha a peça e começa a ação, soltar termina. Antes, ele atualiza o raio, como o `digestInput` fazia em todo evento.
+  - Saíram o `digestInputEvent(SDL_Event)`, o `digestInput(SDL_Event, pixel)` e os `#include` do SDL dos dois headers.
+  - A main teve as duas chamadas comentadas, com `TODO [Fase 7]`.
+- **Notas:**
+  - Antes, pressionar qualquer botão do mouse mexia na flag do olhar (`left_button_down = (botão == direito)`), então um clique esquerdo com o direito segurado desligava o olhar. Com os binds, só o bind do botão direito mexe nela.
+  - "Gizmo antes da seleção" (§3.9): os dois handlers rodam no flush, na ordem dos invokes. O bind do gizmo tem de vir antes do bind do selector (configurer, Fase 7).
+  - O gizmo ganhou um teste de câmera nula nos dois métodos. O `digestInput` usava a câmera sem testar.
+  - Os handlers não têm chamador até a Fase 7. O que depende do tipo do template (no gizmo, quase tudo) só é checado pelo compilador quando o configurer os ligar.
+
+### DV-41 — Navegação: template, cópia da câmera e o dt da thread
+- **Respostas do Pedro (2026-11-29):**
+  - Como a navegação chega à cópia da câmera: "Virar template".
+  - Coerência da cópia: "A navegação grava o local". O `lookAt` da cópia só guarda o alvo (R19), e o `calcScreenPixelRay` usa o `getWorldMatrix`, que ficaria com a rotação da hora do find.
+- **Feito:**
+  - `EditorNavigationSystem<TransformType>`, com `setCamera(cópia)`. O construtor com o `onUpdateNavigationCallback` saiu.
+  - No `onFrameBegin`, com o botão direito segurado, a navegação grava na cópia o local inteiro (`inverse(lookAt(eye, alvo, up))`), guarda o alvo (`lookAt`) e comita no lote. O `currentCamLocation` passou a ser o eye.
+  - O dt é o parâmetro do `onFrameBegin` (o dt da SceneThread), no lugar do timer `static` do SDL.
+  - O `EditorSceneConfigurer` e o `FilamentEditorSceneConfigurer` devolvem o template. O configurer Filament cria a navegação sem callback.
+
+### DV-42 — As cópias compartilhadas na SceneThread e a tarefa de setup
+- **A posse foi substituída pela DV-43:** o `adoptCopy` saiu, e as cópias passaram para os systems. A tarefa de setup continua.
+- **Resposta do Pedro (2026-11-29):** "A SceneThread". Ele pediu para confirmar que não há concorrência. Confirmado: os systems estão registrados na SceneThread, e tudo o que toca as cópias (handlers no flush, hooks no update, tarefa de setup) roda nela, um passo de cada vez.
+- **Feito:**
+  - `SceneThread::adoptCopy(cópia)`: a thread possui as cópias e devolve o ponteiro emprestado. Elas são soltas no `cleanup`, depois dos systems.
+  - `FilamentEditorSceneConfigurer::setupSceneThreadCopies(sceneThread, selector, gizmo, navigation)`: a tarefa de setup da SceneThread, que a Fase 7 registra. Ela faz, em ordem:
+    1. o find com espera, no renderer, das cópias da câmera, do ViewportConfig e do HighlightSet;
+    2. a adoção das cópias pela SceneThread;
+    3. a entrega dos ponteiros (selector: câmera, ViewportConfig e HighlightSet; gizmo: câmera e ViewportConfig; navegação: câmera);
+    4. o `createGizmo`, na cena de overlay.
+  - Há uma cópia de cada, compartilhada. A navegação escreve na câmera, e o selector e o gizmo leem dela.
+  - O `setCamera` do selector com a câmera original, no `getObjectSelectorSystem`, foi comentado: a câmera agora é a cópia.
+- **Notas:**
+  - O `createGizmo` passou a ser checado pelo build, porque o `setupSceneThreadCopies` não é template e o chama.
+  - O `getOverlayScene()` é lido da SceneThread depois do ready do renderer, e o `create`/`find` da cena de overlay podem ser chamados de outra thread (D68).
+
+### DV-43 — A posse das cópias vai para os systems
+- **Contexto:** depois de ver as outras opções da DV-42, o Pedro respondeu (2026-11-29): "Mudei de ideia, agora quero que a posse vá para os systems". É a opção "Os systems": quem escreve possui.
+- **Feito:**
+  - O `adoptCopy` e as cópias guardadas na `SceneThread` saíram. A `SceneThread` voltou a ser a do commit da Fase 3.
+  - A navegação possui a cópia da câmera, porque é quem escreve nela: `setCamera(unique_ptr)` e `getCamera()`. O selector e o gizmo a recebem emprestada (`setCamera(ponteiro)`).
+  - O selector possui a cópia do `HighlightSet`: `setHighlightSet(unique_ptr)`.
+  - O `ViewportConfig` é só lido, então o selector e o gizmo têm uma cópia cada um, com dois finds: `setViewportConfig(unique_ptr)` no `FilamentObjectSelectorSystem` e no `FilamentGizmoSystem`.
+  - `setupSceneThreadCopies(selector, gizmo, navigation)`: o parâmetro da `SceneThread` saiu. A posse muda de tipo por um helper privado, `takeCopyAs<T>`.
+- **Consequências** (as da opção):
+  - Sem navegação, ninguém possui a câmera, e o selector e o gizmo ficam sem ela.
+  - A ordem de destruição dos systems importa: o selector e o gizmo não podem usar a câmera emprestada no destrutor. Hoje o `destroySystems` faz `clear()` na ordem de registro (gizmo, selector, navegação), então a navegação morre por último.
+  - As duas cópias do `ViewportConfig` não acompanham um resize, como acontecia com a cópia única.
