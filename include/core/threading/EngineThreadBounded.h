@@ -31,12 +31,17 @@ class EngineThreadBounded {
 public:
     explicit EngineThreadBounded(EngineThread* owner);   // original: registra na dona (id do contador, D51);
                                                          // cria o flag compartilhado [D57]
+    EngineThreadBounded(EngineThread* owner, int id);    // original com o id pré-alocado pelo create (a raiz) [D51, DV-06]
     virtual ~EngineThreadBounded();                      // original: desregistra; cópia: nada
 
     int  getId() const;
     EngineThread* getOwnerThread() const;
     bool isCopy() const;                                 // = m_original.has_value()
     bool isDeleted() const;                              // [R4] nunca dispara assert; cópia: local || compartilhado
+
+    // [DECISAO D52] Scene dona, lida pelo filtro do find no passo 6 do flush.
+    // nullptr = fora de uma Scene (câmera, configs...). [DV-04]
+    virtual const void* getOwnerScene() const { return nullptr; }
 
     void destroy();                                      // [D23] sempre comando; na cópia liga o flag local na hora
     bool commitSync();                                   // [D13] assert(caller != dona)

@@ -20,9 +20,8 @@ namespace lite{
 
         virtual bool stop() = 0;
 
-        virtual void update() = 0;
-
-        virtual void render(R* renderer) = 0;
+        // [D44] O upload e o desenho da UI saíram daqui: são do UISurface, do
+        // renderer.
 
         virtual void sendInputEvent(const InputEvent& event) {}
 

@@ -52,17 +52,11 @@ public:
         return true;
     };
 
-    virtual void renderUI() override {
-        auto* uiRenderer = this->getCurrentUI();
-        if (uiRenderer) {
-            uiRenderer->render(this->m_filamentRenderer);
-        }
-    };
-
+    // [D25, D69] O flush de deleção saiu daqui: a GPU é liberada no
+    // finalizeDeletion do renderer. A UI passou a ser desenhada pelo UISurface,
+    // do renderer (D44).
     virtual bool finishRender() override {
         this->m_filamentRenderer->endFrame();
-        this->m_asset3dFactory->flushDeletedFilament3dAssets();
-        
         return true;
     };
     

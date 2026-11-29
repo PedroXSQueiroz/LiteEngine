@@ -337,6 +337,7 @@ int main(int argc, char** argv){
     int fbW = viewDim[0], fbH = viewDim[1];
 
     FilamentSceneRenderer sceneRenderer(view, fbW, fbH);
+    sceneRenderer.launch();   // [§3.3] quem lança a render thread é a main
     sceneRenderer.waitReady();
 
 
@@ -350,7 +351,9 @@ int main(int argc, char** argv){
     glm::vec3 offsetEye    = center + glm::vec3(0, radius * 0.3f, radius);
     glm::vec3 offsetCenter = glm::normalize(center - offsetEye);
 
-    sceneRenderer.setCameraState(offsetEye, offsetEye + offsetCenter);
+    // TODO [Fase 7]: o setCameraState saiu (D34); a navegação passa a comitar
+    // numa cópia da câmera.
+    // sceneRenderer.setCameraState(offsetEye, offsetEye + offsetCenter);
 
     int winW = fbW, winH = fbH;
     
@@ -415,10 +418,12 @@ int main(int argc, char** argv){
     float horizontal_direction = 0, vertical_direction = 0;
 
     
-    EditorNavigationSystem* navigation                                              = currentScene->getSystemOfType<EditorNavigationSystem>();
-    GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>* gizmoSystem        = currentScene->getSystemOfType<lite::FilamentGizmoSystem>();
-    ObjectSelectorSystem<FilamentScene, FilamentAsset3dTransform>* objectSelector   = currentScene->getSystemOfType<FilamentObjectSelectorSystem>();
-    WireframeSystem<FilamentMeshAsset3dInstance>* wireframeSystem                   = currentScene->getSystemOfType<FilamentWireframeSystem>();
+    // TODO [Fase 7]: os systems saíram da Scene e vivem nas threads (D39); o
+    // getSystemOfType não existe mais. A main vira lançadora e deixa de usá-los.
+    EditorNavigationSystem* navigation                                              = nullptr; // currentScene->getSystemOfType<EditorNavigationSystem>();
+    GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>* gizmoSystem        = nullptr; // currentScene->getSystemOfType<lite::FilamentGizmoSystem>();
+    ObjectSelectorSystem<FilamentScene, FilamentAsset3dTransform>* objectSelector   = nullptr; // currentScene->getSystemOfType<FilamentObjectSelectorSystem>();
+    WireframeSystem<FilamentMeshAsset3dInstance>* wireframeSystem                   = nullptr; // currentScene->getSystemOfType<FilamentWireframeSystem>();
 
     while (running) {
         SDL_Event ev;
@@ -438,7 +443,9 @@ int main(int argc, char** argv){
 
         while (SDL_PollEvent(&ev)) {
             navigation->digestInputEvent(ev);
-            gizmoSystem->digestInput(ev, lastMousePosition);
+            // TODO [Fase 4]: o gizmo é system da SceneThread (DV-30) e não pode ser
+            // chamado daqui; o digestInput(SDL_Event) fica até os binds da Fase 4.
+            // gizmoSystem->digestInput(ev, lastMousePosition);
 
             switch(ev.type)
             {
@@ -527,17 +534,19 @@ int main(int argc, char** argv){
             
                         // clear/addWireframeMesh criam/destroem recursos GPU (CommandStream
                         // do Filament exige a render thread) — postar como comando
-                        sceneRenderer.postCommand([wireframe = wireframeSystem, objectFound, multiple_selection_active]() {
-                            
-                            if(!multiple_selection_active)
-                            {
-                                wireframe->clearWireframeMeshes();
-                            }
-                            
-                            if (auto* mesh = dynamic_cast<FilamentMeshAsset3dInstance*>(objectFound)) {
-                                wireframe->addWireframeMesh(mesh);
-                            }
-                        });
+                        // TODO [Fase 7]: o postCommand saiu (D38); o destaque passa pelo
+                        // HighlightSet (D46), comitado pela SceneThread (§3.9).
+                        // sceneRenderer.postCommand([wireframe = wireframeSystem, objectFound, multiple_selection_active]() {
+                        //
+                        //     if(!multiple_selection_active)
+                        //     {
+                        //         wireframe->clearWireframeMeshes();
+                        //     }
+                        //
+                        //     if (auto* mesh = dynamic_cast<FilamentMeshAsset3dInstance*>(objectFound)) {
+                        //         wireframe->addWireframeMesh(mesh);
+                        //     }
+                        // });
                     }
                     
         

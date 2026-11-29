@@ -14,6 +14,14 @@ EngineThreadBounded::EngineThreadBounded(EngineThread* owner)
     m_id = owner->registerObject(this);                                // [D51]
 }
 
+EngineThreadBounded::EngineThreadBounded(EngineThread* owner, int id)
+    : m_ownerThread(owner)
+    , m_affinityThread(owner)
+    , m_id(id)
+    , m_deletedShared(std::make_shared<std::atomic<bool>>(false)) {   // [D57]
+    owner->registerObject(this, id);                                   // [D51, DV-06] o id pré-alocado pelo create
+}
+
 EngineThreadBounded::EngineThreadBounded(const EngineThreadBounded& original, CopyTag)
     : m_ownerThread(original.m_ownerThread)
     , m_id(original.m_id)

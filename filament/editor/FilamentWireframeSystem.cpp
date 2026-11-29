@@ -7,7 +7,9 @@
 #include <utils/EntityManager.h>
 
 #include <filament/scene/FilamentScene.h>
+#include <core/threading/EngineThread.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -320,6 +322,26 @@ void FilamentWireframeSystem::onFrameBegin(float) {
 
     ensureGpuResources();
 
+    // [D46, §3.13] Reage aos ids do HighlightSet: resolve cada id para o original
+    // (registro da thread dona, findObject) e, se for mesh, ganha wireframe; os
+    // que saíram do conjunto perdem. Fora do frame, porque cria recurso de GPU.
+    if (m_highlightSet && m_highlightSet->getIds() != m_appliedHighlightIds) {
+        m_appliedHighlightIds = m_highlightSet->getIds();
+        m_wireframeMeshes.clear();
+
+        EngineThread* owner = m_highlightSet->getOwnerThread();
+        for (int id : m_appliedHighlightIds) {
+            // O mesmo dynamic_cast de quem selecionava antes (main.cpp).
+            auto* mesh = dynamic_cast<FilamentMeshAsset3dInstance*>(owner->findObject(id));
+            if (mesh && !mesh->isDeleted()) {
+                m_wireframeMeshes.insert(mesh);
+            }
+        }
+
+        // Rebuild único, não um por mesh (addWireframeMesh reconstruiria N vezes)
+        updateWireframeEntities();
+    }
+
     // if (!m_autoTrack || !m_wireframeMaterialInstance) return;
 
     // bool changed = false;
@@ -340,23 +362,26 @@ void FilamentWireframeSystem::onFrameBegin(float) {
     // if (changed) updateWireframeEntities();
 }
 
-// Fase onFrameEnd: roda após finishRender() — o flush já destruiu os recursos
-// GPU dos assets deletados; as entidades wireframe têm buffers próprios e são
-// destruídas aqui, no mesmo frame.
+// Fase onFrameEnd: roda no update da carência (D25). O flush N marcou os
+// objetos, e o flush N+1 libera a GPU deles; as entidades wireframe têm
+// buffers próprios e são destruídas aqui, antes disso.
 void FilamentWireframeSystem::onFrameEnd(float) {
-    if (!m_liteScene || m_wireframeMeshes.empty()) return;
+    if (m_wireframeMeshes.empty()) return;
+
+    // [§3.13, D53] Limpeza pela lista de marcados da thread dona (a subárvore
+    // está incluída), no lugar do find(isDeleted) de antes. Os meshes
+    // rastreados são todos da mesma thread, o renderer.
+    const std::vector<int>& marked = (*m_wireframeMeshes.begin())->getOwnerThread()->markedForDeletion();
+    if (marked.empty()) return;
 
     bool changed = false;
-    auto deleted = m_liteScene->find([](FilamentAsset3dInstance* asset) {
-        return asset->isDeleted();
-    });
-
-    for (auto* asset : deleted) {
-        forEachMesh(*asset, [&](FilamentMeshAsset3dInstance* mesh) {
-            if (m_wireframeMeshes.erase(mesh) > 0) {
-                changed = true;
-            }
-        });
+    for (auto it = m_wireframeMeshes.begin(); it != m_wireframeMeshes.end();) {
+        if (std::find(marked.begin(), marked.end(), (*it)->getId()) != marked.end()) {
+            it = m_wireframeMeshes.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
     }
 
     if (changed) updateWireframeEntities();

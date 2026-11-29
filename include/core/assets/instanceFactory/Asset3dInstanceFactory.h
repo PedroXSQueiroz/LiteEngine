@@ -24,14 +24,18 @@ using TransformType = Transform;
     // Create GPU resources from node tree and materials
     // ownerThread: thread dona dos nós criados (raiz e filhos), passada pela
     // Scene [D62/DV-13].
+    // rootId: id pré-alocado pelo create; a raiz se registra com ele [D51, DV-06].
     virtual std::unique_ptr<Asset> instantiateAsset(
         const Asset3dData& rootNode,
         Transform transform,
         const std::vector<std::unique_ptr<MaterialData>>& materials,
-        EngineThread* ownerThread
+        EngineThread* ownerThread,
+        int rootId
     ) = 0;
 
-    // Destroy an instance and release GPU resources
+    // Libera, na hora, os recursos de GPU da raiz e da subárvore. Não marca
+    // nada: quem marca é o flush (D23). Chamado pela Scene, no finalizeDeletion
+    // do flush seguinte à marcação (D25, D69).
     virtual bool destroyAsset(Asset* instance) = 0;
 };
 

@@ -67,23 +67,13 @@ void FilamentInstanceFactory::cleanup() {
     }
 }
 
-void FilamentInstanceFactory::flushDeletedFilament3dAssets()
-{
-    for(FilamentAsset3dInstance* instance3dToDeleted : this->m_deleted3dInstances)
-    {
-        this->destroyFilament3dAsset(instance3dToDeleted);
-    }
-
-    this->m_deleted3dInstances.clear();
-
-}
-
 //FIXME: SHOULD RECEIVE THE TRANSFORM
 std::unique_ptr<FilamentAsset3dInstance> FilamentInstanceFactory::instantiateAsset(
     const Asset3dData& rootNode,
     FilamentAsset3dTransform rootTransform,
     const std::vector<std::unique_ptr<MaterialData>>& materials,
-    EngineThread* ownerThread
+    EngineThread* ownerThread,
+    int rootId
 ) {
     if (!m_baseMaterial) {
         std::cerr << "FilamentInstanceFactory: No base material available" << std::endl;
@@ -97,7 +87,8 @@ std::unique_ptr<FilamentAsset3dInstance> FilamentInstanceFactory::instantiateAss
 
     rootTransform.of(rootEntity);
 
-    auto instance = std::make_unique<FilamentAsset3dInstance>(ownerThread, rootEntity, rootTransform);
+    // [D51, DV-06] A raiz se registra com o id pré-alocado pelo create.
+    auto instance = std::make_unique<FilamentAsset3dInstance>(ownerThread, rootId, rootEntity, rootTransform);
     instance->name = rootNode.name;
     instance->getTransform()->setLocalMatrix(rootNode.localTransform);
 
@@ -137,14 +128,11 @@ bool FilamentInstanceFactory::destroyAsset(FilamentAsset3dInstance* instance) {
     FilamentAsset3dInstance* filamentInstance = dynamic_cast<FilamentAsset3dInstance*>(instance);
     if (!filamentInstance) return false;
 
-    // [Fase 0] Idempotente: já marcado = já está em m_deleted3dInstances.
-    // Empurrar de novo faria o flush destruir os recursos GPU em dobro. Retorna
-    // true como na primeira chamada (o objeto segue marcado para deleção).
-    if (filamentInstance->isDeleted()) return true;
+    // [D23, D25, D69] Não marca mais (quem marca é o flush): libera a GPU na
+    // hora. É chamado pela Scene no finalizeDeletion (passo 2 do flush N+1),
+    // uma vez por raiz.
+    destroyFilament3dAsset(filamentInstance);
 
-    filamentInstance->markAsDeleted();
-    this->m_deleted3dInstances.push_back(instance);
-    
     return true;
 }
 

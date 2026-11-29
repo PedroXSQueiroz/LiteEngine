@@ -1,6 +1,7 @@
 #pragma once
 
 #include <editor/WireframeSystem.h>
+#include <core/scene/HighlightSet.h>
 #include <filament/data/assets/FilamentMeshAsset3dInstance.h>
 
 #include <filament/Engine.h>
@@ -14,6 +15,7 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <set>
 
 class FilamentScene;
 
@@ -22,17 +24,18 @@ namespace lite {
 // Filament-specific implementation of WireframeSystem
 // Uses barycentric coordinates in vertex color to draw wireframe overlay
 //
-// Uso (configuração 100% main thread — recursos GPU são criados de forma
-// preguiçosa no primeiro hook, que roda na render thread):
+// Uso (configuração antes do launch, sem nenhuma thread ativa; os recursos GPU
+// são criados de forma preguiçosa no primeiro hook, que roda na render thread):
 //   wireframe = make_unique<FilamentWireframeSystem>(engine, fScene);
 //   wireframe->initialize(w, h);
 //   wireframe->setMaterialPath(".../wireframe.filamat");
 //   wireframe->setWireframeColor({...});
 //   wireframe->attachTo(liteScene);
-//   liteScene->addSystem(wireframe.get());   // antes de SceneRenderer::start()
+//   wireframe->setHighlightSet(highlightSet);   // o original do renderer [D46]
+//   renderer.addSystem(std::move(wireframe));   // [D39]
 //
-// THREADING: o destrutor destrói recursos GPU — destruir via postCommand
-// (render thread), removendo antes do Scene::removeSystem no mesmo comando.
+// THREADING: o destrutor destrói recursos GPU; o system morre no cleanup do
+// renderer, na render thread, antes do Engine (DV-07).
 class FilamentWireframeSystem : public WireframeSystem<FilamentMeshAsset3dInstance>{
 public:
     explicit FilamentWireframeSystem(filament::Engine* engine, filament::Scene* scene);
@@ -44,14 +47,19 @@ public:
     // Rastreio automático de meshes de assets vivos da cena. Default: ligado.
     void setAutoTrack(bool enabled) { m_autoTrack = enabled; }
 
+    // [D46, §3.13] O conjunto de ids destacados (original do renderer). O
+    // wireframe reage a ele no onFrameBegin, no lugar do postCommand com
+    // clearWireframeMeshes/addWireframeMesh.
+    void setHighlightSet(HighlightSet* highlightSet) { m_highlightSet = highlightSet; }
+
     // Guarda o path do material; o load GPU acontece no primeiro hook
     // (render thread). Substitui chamar loadMaterial direto da main.
     void setMaterialPath(const std::string& materialPath) { m_materialPath = materialPath; }
 
     // --- Hooks do lifecycle (executam na render thread) ---
-    void onFrameBegin(float deltaTime) override;   // lazy GPU init + auto-track
+    void onFrameBegin(float deltaTime) override;   // lazy GPU init + reação ao HighlightSet
     // preRenderScene → update() herdado de WireframeSystem (sync de transforms)
-    void onFrameEnd(float deltaTime) override;     // remove wireframes de assets deletados
+    void onFrameEnd(float deltaTime) override;     // remove wireframes dos marcados (markedForDeletion)
 
     // WireframeSystem interface implementation
     void initialize(uint32_t width, uint32_t height) override;
@@ -103,6 +111,10 @@ private:
     // Integração com a cena (lifecycle)
     FilamentScene* m_liteScene = nullptr;
     bool m_autoTrack = true;
+
+    // [D46] Ids destacados (original do renderer) e os últimos aplicados.
+    HighlightSet* m_highlightSet = nullptr;
+    std::set<int> m_appliedHighlightIds;
     std::string m_materialPath;
     bool m_gpuReady = false;
 };

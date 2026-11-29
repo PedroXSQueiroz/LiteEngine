@@ -159,6 +159,28 @@ void EngineThread::invoke(std::function<void(const EventType&)> handler,
     enqueue(std::move(command));
 }
 
+void EngineThread::queueCommit(const EngineThreadBounded& copy) {
+    // [D43, DV-32] Só a própria thread enche o lote dela: sem trava.
+    assert(isOwnerThread() && "queueCommit fora da propria thread");
+    // INDEFINIDO: commitSync/commitAsync chamados num original (ver DESVIOS.md)
+    // [D13] Como o commitAsync: o comando leva uma cópia própria, então quem
+    // chamou pode editar ou destruir a sua antes do envio.
+    CommitCommand command;
+    command.target = Handle{ copy.getOwnerThread(), copy.getId() };
+    command.ownedCopy = std::shared_ptr<EngineThreadBounded>(copy.copy());
+    m_outgoingBatches[copy.getOwnerThread()].commits.push_back(std::move(command));
+}
+
+void EngineThread::sendQueuedCommits() {
+    assert(isOwnerThread() && "sendQueuedCommits fora da propria thread");
+    // [D43] Um enqueueBatch por thread dona: cada uma recebe o lote sob uma
+    // trava só, e o flush dela nunca enxerga só parte das mudanças.
+    for (auto& [owner, batch] : m_outgoingBatches) {
+        owner->enqueueBatch(std::move(batch));
+    }
+    m_outgoingBatches.clear();
+}
+
 void EngineThread::addSystem(std::unique_ptr<SceneScopeSystem> system) {
     m_systems.push_back(std::move(system));
 }
@@ -192,6 +214,12 @@ const std::vector<std::unique_ptr<SceneScopeSystem>>& EngineThread::systems() co
     return m_systems;
 }
 
+void EngineThread::destroySystems() {
+    // [DV-07] Chamado pelo cleanup() da filha, nesta thread: os systems com
+    // recurso de backend (wireframe, render do gizmo) morrem antes do Engine.
+    m_systems.clear();
+}
+
 void EngineThread::stopAcceptingCommands() {
     m_acceptingCommands.store(false);
 }
@@ -210,10 +238,14 @@ void EngineThread::breakPendingPromises() {
 }
 
 int EngineThread::registerObject(EngineThreadBounded* object) {
-    // INDEFINIDO: registro da raiz com o id pré-alocado pelo create (D51) (ver DESVIOS.md)
     const int id = allocateId();
     m_objects[id] = object;
     return id;
+}
+
+void EngineThread::registerObject(EngineThreadBounded* object, int id) {
+    // [D51, DV-06] A raiz criada pelo create entra com o id que o create já devolveu.
+    m_objects[id] = object;
 }
 
 void EngineThread::unregisterObject(int id) {
@@ -312,7 +344,10 @@ void EngineThread::flush() {
     for (auto& entry : m_objects) {
         EngineThreadBounded* object = entry.second;
         for (FindCommand& command : finds) {
-            // INDEFINIDO: filtro da Scene dona (D52): como o flush lê a Scene do objeto (ver DESVIOS.md)
+            // [D52, DV-04] Filtro da Scene dona antes do predicado (nullptr = sem filtro).
+            if (command.sceneFilter && object->getOwnerScene() != command.sceneFilter) {
+                continue;
+            }
             if (!command.match(object)) {
                 continue;
             }

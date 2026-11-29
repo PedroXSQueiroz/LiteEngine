@@ -63,15 +63,8 @@ public:
     virtual bool start() override;
     virtual bool stop() override;
 
-    // THREADING: ambos DEVEM ser chamados na thread que criou o filament::Engine
-    // (a render thread do FilamentSceneRenderer). Não são thread-safe.
-    // createFilamentResources é chamado pelo renderLoop() antes do waitReady();
-    // destroyFilamentResources é chamado por stop() no cleanup da render thread.
-    void createFilamentResources();
-    void destroyFilamentResources();
-
-    virtual void update();
-    virtual void render(filament::Renderer* renderer);
+    // [D44] Textura, quad, material, view, upload e desenho da UI são do
+    // UISurface (renderer). O OnPaint e o double buffer mudam na Fase 6.
     virtual void sendInputEvent(const InputEvent& event) override;
 
     void loadUrl(const std::string& url);
@@ -81,8 +74,6 @@ public:
 
     // Nova: versao com throttle para chamadas frequentes
     void executeJavaScriptThrottled(const std::string& code, uint32_t minIntervalMs = 16);
-
-    filament::View* getView() const { return m_view; }
 
     bool isPageLoaded() const { return m_pageLoaded; }
 
@@ -132,26 +123,13 @@ public:
 
 private:
     void cefThreadFunc(const std::string& initialUrl);
-    void createQuad();
-    void createMaterial();
     void processModifiers(int32_t modifier, lite::InputEvent event, std::initializer_list<INPUT_KEYS> keys);
 
     // Nova: conversao otimizada BGRA->RGBA
     void convertBGRAtoRGBA(const uint8_t* src, uint8_t* dst, size_t pixelCount);
 
-    // Filament resources
+    // Engine (os recursos Filament da UI são do UISurface, D44)
     filament::Engine* m_engine;
-    filament::View* m_view = nullptr;
-    filament::Scene* m_scene = nullptr;
-    filament::Camera* m_camera = nullptr;
-    utils::Entity m_cameraEntity;
-    filament::Texture* m_texture = nullptr;
-    filament::Material* m_material = nullptr;
-    filament::MaterialInstance* m_materialInstance = nullptr;
-    filament::VertexBuffer* m_vertexBuffer = nullptr;
-    filament::IndexBuffer* m_indexBuffer = nullptr;
-    utils::Entity m_quadEntity;
-    bool m_filamentResourcesCreated = false;
 
     // Dimensoes
     std::atomic<uint32_t> m_width;

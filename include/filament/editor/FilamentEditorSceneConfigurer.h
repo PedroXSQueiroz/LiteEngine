@@ -60,7 +60,9 @@ namespace lite{
         //SYSTEMS
         //--------------------------------------------------------------------------------------------------------
         virtual std::unique_ptr<GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>> getGizmoSystem(FilamentScene* scene) override {
-             GizmoParts gizmo = lite::gizmo::buildGizmoParts(
+            // [DV-30] As peças voltaram para a lógica do gizmo, que as cria por
+            // comando no createGizmo (tarefa de setup da SceneThread).
+            GizmoParts gizmo = lite::gizmo::buildGizmoParts(
                 m_assets3dImporter,
                 "C:/Users/pixqu/Downloads/transform_gizmo (1)/gizmo_move_x.fbx",
                 "C:/Users/pixqu/Downloads/transform_gizmo (1)/gizmo_move_y.fbx",
@@ -79,15 +81,20 @@ namespace lite{
             // // resolução do desktop, não SCREEN_WIDTH/HEIGHT)
             // int winW = fbW, winH = fbH;
             // SDL_GetWindowSize(window, &winW, &winH);
+            // [DV-30] System da SceneThread: sem engine; o tamanho da view vem da
+            // cópia do ViewportConfig.
             std::unique_ptr<lite::FilamentGizmoSystem> gizmoSystem =
                 std::make_unique<lite::FilamentGizmoSystem>(
-                    FilamentUtils::getEngine(),
-                    std::move(gizmo),
-                    m_height, m_width
+                    std::move(gizmo)
                 );
-            gizmoSystem->setCamera(
-                m_renderer->getCurrentCamera());
-            gizmoSystem->attachTo(scene);
+            // TODO [Fase 7]: a câmera e o ViewportConfig do gizmo são as CÓPIAS
+            // buscadas na tarefa de setup da SceneThread (§3.10); o original do
+            // renderer não pode ser lido de lá (R1). A mesma tarefa chama o
+            // createGizmo com o m_renderer->getOverlayScene() (DV-30).
+            // gizmoSystem->setCamera(
+            //     m_renderer->getCurrentCamera());
+            // TODO [Fase 7]: o attachTo saiu da lógica (a cena principal é do render, D66).
+            // gizmoSystem->attachTo(scene);
             
             return gizmoSystem;
         };
@@ -118,7 +125,9 @@ namespace lite{
         virtual std::unique_ptr<EditorNavigationSystem> getNavigationSystem() override {
             std::unique_ptr<EditorNavigationSystem> navigation = std::make_unique<EditorNavigationSystem>(
                 [&](glm::vec3 center, glm::vec3 offsetCenter, glm::vec3 offsetEye){
-                    m_renderer->setCameraState(offsetEye, offsetEye + offsetCenter);
+                    // TODO [Fase 7]: o setCameraState saiu (D34); a navegação passa a
+                    // comitar numa cópia da câmera.
+                    // m_renderer->setCameraState(offsetEye, offsetEye + offsetCenter);
 
                     return  m_renderer   
                             ->getCurrentCamera()

@@ -55,6 +55,12 @@ public:
     void invoke(std::function<void(const EventType&)> handler,
                 std::shared_ptr<const EventType> event); // [D42] adiado; caller = current()
 
+    // [D43, DV-32] Lote de saída (Pedro: "Na EngineThread base"): a própria
+    // thread junta os commits das cópias que alterou e os manda de uma vez, um
+    // enqueueBatch por thread dona. Só na própria thread (sem trava).
+    void queueCommit(const EngineThreadBounded& copy);   // o comando leva uma cópia própria, como o commitAsync [D13]
+    void sendQueuedCommits();
+
     // Configuração (antes do início; sem validação) [D39, D49]
     void addSystem(std::unique_ptr<SceneScopeSystem>);   // a base só GUARDA; não chama hook nenhum [D63]
     void addSetupTask(std::function<void()>);
@@ -70,6 +76,7 @@ protected:
     void flush();                                        // §3.4, passos 1–7
     void runSetupTasks();                                // fim do setup (gerenciada) / ui_ready (UI, D65)
     const std::vector<std::unique_ptr<SceneScopeSystem>>& systems() const;   // a thread específica chama os hooks
+    void destroySystems();                               // [DV-07] a filha chama no cleanup(), na própria thread, antes de liberar o backend
     virtual void update(float dt) = 0;                   // a lógica específica da thread [D63]
     virtual void finalizeDeletion(const std::vector<int>& ids) = 0;   // [D69] roteia pela Scene
     void stopAcceptingCommands(); void breakPendingPromises();       // [D54]
@@ -79,6 +86,7 @@ private:
     friend class ThreadRegistry;
 
     int  registerObject(EngineThreadBounded*);           // id via allocateId()
+    void registerObject(EngineThreadBounded*, int id);   // id pré-alocado pelo create (a raiz) [D51, DV-06]
     void unregisterObject(int id);
     void addProducer(int producerIndex);                 // [DV-02] só o ThreadRegistry::add, antes do launch
     void markSubtree(EngineThreadBounded* root);         // [D25, D53] passo 4 do flush
@@ -110,9 +118,12 @@ private:
     std::vector<int> m_markedLastFlush;                  //       a lista antiga enquanto o passo 4 enche a nova
     std::unordered_map<int, CopyList> m_copies;          // [D31] só durante o passo 6
 
-    // INDEFINIDO: em que thread os systems são destruídos (ver DESVIOS.md)
+    // [DV-07] Destruídos pela filha, no cleanup(), via destroySystems().
     std::vector<std::unique_ptr<SceneScopeSystem>> m_systems;
     std::vector<std::function<void()>> m_setupTasks;
+
+    // [D43, DV-32] Lote de saída, por thread dona. Só esta thread o toca.
+    std::unordered_map<EngineThread*, CommandBatch> m_outgoingBatches;
 };
 
 class ManagedEngineThread : public EngineThread {       // [D27] laço nosso

@@ -1,7 +1,10 @@
 #pragma once
 
 #include <core/SceneScopeSystem.h>
+#include <core/threading/EngineThread.h>
+#include <core/threading/EngineThreadCommand.h>
 #include <core/data/assets/Asset3dData.h>
+#include <core/data/assets/MeshAsset3dData.h>
 #include <core/data/assets/CameraAsset3dInstance.h>
 #include <core/data/assets/MaterialData.h>
 #include <core/assets/importer/Asset3dImporter.h>
@@ -14,10 +17,13 @@
 
 #include <array>
 #include <cmath>
+#include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -39,8 +45,9 @@ struct GizmoPart {
 };
 
 // Os 9 modelos que compõem o gizmo — um por eixo de cada modo. Importados pela
-// main (Assimp) e entregues ao sistema no construtor; o sistema é quem faz os
-// create(), já na render thread. Move-only (ver GizmoPart).
+// main (Assimp) e entregues ao sistema no construtor; o createGizmo (tarefa de
+// setup da SceneThread) faz os create na cena de overlay, que são comandos ao
+// renderer (DV-30). Move-only (ver GizmoPart).
 struct GizmoParts {
     GizmoPart moveX, moveY, moveZ;
     GizmoPart rotateX, rotateY, rotateZ;
@@ -92,11 +99,12 @@ inline glm::vec3 axisOf(GizmoAction action) noexcept {
 
 // Sistema do gizmo de transformação — renderer agnostic.
 //
-// Ao contrário dos outros systems, este é DONO DE UMA CENA: o gizmo é desenhado
-// num overlay próprio (cena + view separadas da cena 3D), composto por cima dela
-// dentro do mesmo frame. Isso mantém o gizmo sempre visível (não é ocluído pela
-// geometria) e fora do picking da cena principal. A base cuida do ciclo; o
-// renderer concreto (ex.: FilamentGizmoSystem) fornece as 6 operações virtuais.
+// [DECISAO D46, D63; DV-30, DV-34] System da SceneThread (Pedro, 2026-11-17: o
+// gizmo é lógica da cena, não render). Ações, arrasto, escala pela distância
+// da câmera e picking das peças, sobre CÓPIAS. Fala com o renderer por
+// comandos: um create só, com o gizmo inteiro (DV-34), e os commits em lote do
+// update (D43). O desenho é do overlay genérico do renderer, que não sabe nada
+// do gizmo.
 //
 // SceneType/TransformType: mesmo idioma do ObjectSelectorSystem<SceneType,
 // TransformType> — são necessários porque a base possui o selector do gizmo
@@ -104,19 +112,6 @@ inline glm::vec3 axisOf(GizmoAction action) noexcept {
 // também consegue percorrer os nós (Asset3dInstance<TransformType>), então o
 // intersectGizmo inteiro é agnóstico.
 //
-// Ciclo (ambos os hooks executam NA RENDER THREAD):
-//   onFrameBegin     → FORA do frame GPU: 1ª vez initializeOverlay() +
-//                      createRoot() + createPart() × 9; todo frame
-//                      updateOverlay(dt) (instancia o que está na fila);
-//                      1ª vez attachPartToRoot()
-//   postRenderScene  → DENTRO do frame: renderOverlay()
-//
-// A separação instanciar-fora / desenhar-dentro é OBRIGATÓRIA, não estética:
-// FEngine::prepare() roda uma vez por frame dentro do beginFrame() e é ele quem
-// faz o commit de todas as MaterialInstance. Uma instância criada depois do
-// beginFrame não passa por esse commit, e o descriptor set dela chega ao render
-// pass sem handle → assert 'mDescriptorSetHandle' no Filament. Por isso nada
-// que crie recurso pode rodar no postRenderScene.
 template <SceneConcept SceneType, TransformConcept TransformType>
 class GizmoSystem : public SceneScopeSystem {
 public:
@@ -128,9 +123,10 @@ public:
 
     std::optional<GizmoAction> m_gizmoAction = std::nullopt;
 
-    explicit GizmoSystem(GizmoParts parts, int viewHeight, int viewWidth)
-    :   m_viewHeight(viewHeight),
-        m_viewWidth(viewWidth) 
+    // [DV-30] As peças voltaram para a lógica: o createGizmo as cria por
+    // comando. O tamanho da view saiu do construtor: vem da cópia do
+    // ViewportConfig (§3.10), pelo viewportSize() da classe concreta.
+    explicit GizmoSystem(GizmoParts parts)
     {
         m_parts[MOVE_X]   = std::move(parts.moveX);
         m_parts[MOVE_Y]   = std::move(parts.moveY);
@@ -141,6 +137,7 @@ public:
         m_parts[SCALE_X]  = std::move(parts.scaleX);
         m_parts[SCALE_Y]  = std::move(parts.scaleY);
         m_parts[SCALE_Z]  = std::move(parts.scaleZ);
+
         m_partIds.fill(-1);
 
         m_initialBoundingBoxExtension = glm::vec3(0, 0, 0);
@@ -149,41 +146,22 @@ public:
 
     ~GizmoSystem() override = default;
 
-    // --- Hooks do lifecycle (render thread) ---
+    // --- Hooks do lifecycle ---
 
-    // Roda ANTES do beginFrame — é onde tudo que cria recurso precisa acontecer.
-    // Materialização preguiçosa: enquanto initializeOverlay() falhar (ex.:
-    // dependências ainda não configuradas), tenta de novo no frame seguinte.
+    // [DV-30] Roda na SceneThread, sobre as cópias. A criação do gizmo é do
+    // createGizmo (tarefa de setup); antes dele, o m_initialized fica false e o
+    // hook não faz nada.
     void onFrameBegin(float deltaTime) override {
-        if (!m_initialized) {
-            if (!initializeOverlay()) return;
-
-            // O nó ao qual as 9 peças serão presas. Criado pelo renderer
-            // concreto (entity/transform são específicos dele), possuído aqui.
-            m_root = createRoot();
-
-            for (size_t slot = 0; slot < SLOT_COUNT; ++slot) {
-                if (!m_parts[slot].data) continue;
-                // deepIds: sem ids nos nós filhos o picking devolveria -1 para
-                // os meshes das peças (ver ObjectSelectorSystem::intersect).
-                m_partIds[slot] = createPart(*m_parts[slot].data, m_parts[slot].materials);
-            }
-
-            m_initialized = true;
-            m_pendingWiring = true;
-        }
+        if (!m_initialized) return;
 
         float gizmoTargetScaleWorld = calcGizmoScaleFactor(m_gizTargetSizeOnScreen);
         
-        if(m_initialized && !m_pendingWiring)
+        if(m_initialized)
         {
             //TODO: INVOCAR AQUI O APPLY GIZMO TRANSFORMS, 
             // PARA ISSO É NECESSÁRIO JÁ TER IMPLEMENTANDO O SISTEMA DE SELEÇÃO E INVOCAR A OBTENÇÃO DO RAIO AQUI
         }
         
-        // Ciclo da cena de overlay fora do frame: instancia o que estiver na
-        // fila, roda os systems dela e faz o flush das deleções.
-        updateOverlay(deltaTime);
         
         if(glm::length( m_initialBoundingBoxExtension ) > 0)
         {
@@ -196,29 +174,19 @@ public:
             // selecionado, esta linha precisa compor a translação (T * S).
             // getGizmoTransform()->setLocalMatrix(glm::scale(glm::mat4(1.0f), currentGizmoScale));
             getGizmoTransform()->setScale(currentGizmoScale);
+
+            // [D43] O transitório da cópia da raiz vai no lote do update. Só
+            // quando a escala muda: o commit leva uma cópia profunda da raiz.
+            if (!m_committedGizmoScale || *m_committedGizmoScale != currentGizmoScale) {
+                ThreadRegistry::current()->queueCommit(*m_root);
+                m_committedGizmoScale = currentGizmoScale;
+            }
         }else{
             m_initialGizmoScale = getGizmoTransform()->getScale();
-            std::vector<glm::vec3> boundingBox = m_root.get()->getCompleteBoundingBox();
+            // [DV-30] A raiz agora vem da factory e não é mesh: o mesmo cálculo
+            // do getCompleteBoundingBox, pelo helper privado.
+            std::vector<glm::vec3> boundingBox = completeBoundingBox(*m_root);
             m_initialBoundingBoxExtension = boundingBox[1] - boundingBox[0];
-        }
-
-        // Depois da instanciação as peças existem — e o parentesco já vale para
-        // o desenho deste mesmo frame.
-        if (m_pendingWiring) {
-            for (size_t slot = 0; slot < SLOT_COUNT; ++slot) {
-                if (m_partIds[slot] < 0) continue;
-
-                attachPartToRoot(m_partIds[slot]);
-
-                // Mapeia cada mesh da peça → ação (uma vez, agora que a peça já
-                // foi instanciada). É o que o intersectGizmo consulta direto, no
-                // lugar de subir a hierarquia.
-                if (NodeType* partRoot = m_overlayScene->getNode(m_partIds[slot])) {
-                    mapMeshesToAction(*partRoot, static_cast<GizmoAction>(slot));
-                }
-            }
-
-            m_pendingWiring = false;
         }
 
         // //INVOKE APPLY GIZMO TRANSFORM HERE
@@ -235,6 +203,8 @@ public:
         applyGizmoTransforms(m_currentCamPosition, m_currentCamRay);
     }
 
+    // [DV-30] Continua com SDL_Event até a Fase 4 (Pedro, 2026-11-17: "Manter
+    // o digestInput"); a troca pelos eventos dos binds vem com os binds.
     void digestInput(SDL_Event ev, glm::vec2 pixel)
     {
         m_currentCamPosition = this->m_camera->getTransform()->getPosition();
@@ -242,7 +212,7 @@ public:
         m_currentCamRay = MathUtils::calcScreenPixelRay(
             this->m_camera,
             pixel,
-            glm::vec2(m_viewWidth, m_viewHeight),
+            viewportSize(),
             10000.0f
         );
         
@@ -454,42 +424,144 @@ public:
                 operatingAsset->second->getTransform()->setWorldMatrix(
                     transformAroundPivot * initialWorldMatrix
                 );
+
+                // [D43] As cópias dos selecionados: o commit vai no lote do update.
+                ThreadRegistry::current()->queueCommit(*operatingAsset->second);
             }
         }
     }
 
-    // Dentro do frame aberto, depois da cena 3D e antes da UI. Só desenha —
-    // nada aqui pode criar recurso (ver nota sobre FEngine::prepare acima).
-    void postRenderScene(float deltaTime) override {
-        if (!m_initialized) return;
-        renderOverlay();
+    // [DV-30, DV-34] Tarefa de setup da SceneThread (Fase 5, item 5,
+    // antecipado; o configurer registra na Fase 7). Substitui a D66: o gizmo
+    // nasce por comando a partir daqui, e não no setup do renderer.
+    //   1. um create só, com o gizmo inteiro (Pedro, 2026-11-28: "Um create
+    //      só"): a raiz com os clones das 9 peças como filhas. As peças já
+    //      nascem filhas da raiz, sem encaixe. Cada clone leva o nome do slot
+    //      ("Por nome") e o slot na frente do nome dos seus materiais ("Nome
+    //      único por peça"), porque a factory acha o material pelo nome num
+    //      mapa único da árvore toda. O create só enfileira (D68);
+    //   2. find da cópia profunda da raiz, com espera. No mesmo flush, o create
+    //      (passo 3) vem antes do find (passo 6); fora do flush, a SceneThread
+    //      pode esperar o renderer (§3.2);
+    //   3. cada peça é achada na cópia pelo nome do slot.
+    // false = sem cena de overlay, ou o renderer parou antes de responder.
+    bool createGizmo(SceneType* overlayScene) {
+        if (m_initialized) return true;
+        if (!overlayScene) return false;
+        m_overlayScene = overlayScene;
+
+        // Clones, para o m_parts ficar intacto como antes (o create da Scene
+        // ainda clona a árvore para o comando).
+        Asset3dData rootData("gizmo_root");
+        std::vector<std::unique_ptr<MaterialData>> materials;
+        for (size_t slot = 0; slot < SLOT_COUNT; ++slot) {
+            if (!m_parts[slot].data) continue;
+            const std::string slotName(toString(static_cast<GizmoAction>(slot)));
+            const std::string prefix = slotName + "/";
+
+            std::unique_ptr<Asset3dData> partData = m_parts[slot].data->clone();
+            partData->name = slotName;
+
+            // O materialName de cada mesh da peça, em qualquer profundidade.
+            auto prefixMeshMaterials = [&prefix](auto& self, Asset3dData& node) -> void {
+                if (node.isMesh()) {
+                    auto& mesh = static_cast<MeshAsset3dData&>(node);
+                    mesh.materialName = prefix + mesh.materialName;
+                }
+                for (auto& child : node.children) self(self, *child);
+            };
+            prefixMeshMaterials(prefixMeshMaterials, *partData);
+            rootData.addChild(std::move(partData));
+
+            for (const auto& material : m_parts[slot].materials) {
+                if (!material) continue;
+                std::unique_ptr<MaterialData> materialCopy = material->clone();
+                materialCopy->name = prefix + materialCopy->name;
+                materials.push_back(std::move(materialCopy));
+            }
+        }
+
+        const int rootId = createPart(rootData, materials);
+
+        // [R5] isDeleted() primeiro.
+        std::future<CopyList> found = overlayScene->find([rootId](auto* asset) {
+            return !asset->isDeleted() && asset->getId() == rootId;
+        });
+
+        CopyList copies;
+        try {
+            copies = found.get();
+        } catch (const std::future_error&) {
+            return false;   // [D54] o renderer parou: a promise foi quebrada
+        }
+
+        // A cópia da raiz chega profunda, com as peças (§3.10).
+        for (std::unique_ptr<EngineThreadBounded>& copy : copies) {
+            auto* node = dynamic_cast<NodeType*>(copy.get());
+            if (!node) continue;
+            copy.release();
+            m_root.reset(node);
+            break;
+        }
+        if (!m_root) return false;
+
+        // As peças não ficam logo abaixo da raiz: a factory processa o dado da
+        // raiz duas vezes, e elas ficam sob um nó intermediário "gizmo_root".
+        // Por isso a busca pelo nome desce a árvore toda.
+        auto findByName = [](auto& self, Node& node, const std::string& name) -> NodeType* {
+            if (auto* instance = dynamic_cast<NodeType*>(&node); instance && instance->name == name) return instance;
+            for (auto& child : node.children) {
+                if (NodeType* match = self(self, *child, name)) return match;
+            }
+            return nullptr;
+        };
+
+        for (size_t slot = 0; slot < SLOT_COUNT; ++slot) {
+            if (!m_parts[slot].data) continue;
+            const std::string slotName(toString(static_cast<GizmoAction>(slot)));
+            NodeType* part = findByName(findByName, *m_root, slotName);
+            if (!part) continue;
+            m_partIds[slot] = part->getId();
+
+            // O mapa id-do-mesh → ação percorre a cópia: os ids são os dos originais.
+            mapMeshesToAction(*part, static_cast<GizmoAction>(slot));
+        }
+
+        attachSelector(overlayScene, m_camera);
+        m_initialized = true;
+        return true;
     }
 
-    // Id da peça na cena de OVERLAY (espaço de ids próprio, independente do da
-    // cena principal). -1 = peça ausente ou ainda não criada.
+    // Id da peça na cena de overlay (contador do renderer, D51). -1 = peça
+    // ausente ou ainda não criada.
     int getPartId(GizmoAction slot) const { return m_partIds[slot]; }
 
-    // Nó root do gizmo — as 9 peças são presas a ele, então mexer no transform
-    // dele move/rotaciona/escala o gizmo inteiro. Null antes do primeiro frame.
+    // Cópia profunda da raiz do gizmo, com as 9 peças na subárvore: mexer no
+    // transform dela move/rotaciona/escala o gizmo inteiro (o commit leva ao
+    // original). Null antes do createGizmo.
     NodeType* getRoot() { return m_root.get(); }
 
     bool isReady() const { return m_initialized; }
 
     // Qual eixo/modo do gizmo o raio atinge, ou nullopt se nenhum.
-    // O selector varre a cena de OVERLAY, então só as 9 peças são candidatas —
-    // e o hit é o de menor t (importa perto da origem, onde as peças se cruzam).
+    // O selector varre a cópia da raiz do gizmo, então só as 9 peças são
+    // candidatas — e o hit é o de menor t (importa perto da origem, onde as
+    // peças se cruzam).
     std::optional<GizmoAction> intersectGizmo(
         glm::vec3 currentCamLocation,
         glm::vec3 clickDirection,
-        float coneHalfAngle
+        float /*coneHalfAngle*/
     )
     {
-        if (!m_initialized || !m_selector) return std::nullopt;
+        if (!m_initialized || !m_selector || !m_root) return std::nullopt;
 
         // intersect() devolve o id do MESH (folha) atingido. O mapa liga esse id
         // à ação DIRETO — sem subir a hierarquia, então é imune a quantos níveis
         // a árvore tenha (peça sob o root, meshes achatados, nós intermediários).
-        const int hitId = m_selector->intersect(currentCamLocation, clickDirection, coneHalfAngle);
+        // [§3.9, DV-30] Sobre a cópia da raiz (com as peças), que a SceneThread
+        // já tem: sem find nem espera. O cone era da fase larga, que não existe
+        // aqui.
+        const int hitId = m_selector->intersect(currentCamLocation, clickDirection, std::vector<NodeType*>{ m_root.get() });
         if (hitId < 0) return std::nullopt;
 
         auto it = m_meshToAction.find(hitId);
@@ -639,14 +711,15 @@ public:
         return size * 2.0f * distance * std::tan(halfFov);
     }
 
-    // Câmera da cena 3D — a view do overlay usa a MESMA câmera. Guardada em tipo
-    // AGNÓSTICO: a base a usa via contrato (getFieldOfViewInRadians, matrizes,
-    // posição pelo world). A classe concreta que precisar da câmera nativa faz
-    // o cast para o tipo dela. Injetada pela main antes do start.
+    // A CÓPIA da câmera da cena 3D (§3.10), em tipo AGNÓSTICO: a base a usa via
+    // contrato (getFieldOfViewInRadians, matrizes, posição pelo world).
+    // Buscada na tarefa de setup da SceneThread (Fase 5, item 5) e emprestada.
     void setCamera(CameraAsset3dInstance<TransformType>* camera) { m_camera = camera; }
 
     float m_gizTargetSizeOnScreen = 0.3;
 
+    // [§3.9] As cópias dos selecionados, entregues pelo callback da seleção
+    // (na SceneThread).
     void setOperatingAssets(std::vector<Asset3dInstance<TransformType>*> assets)
     {
         m_operatingAssets.clear();
@@ -655,6 +728,22 @@ public:
         {
             m_operatingAssets.emplace(instance->getId(), instance);
             m_initialWorldMatricesOperatingAssets.emplace(instance->getId(), instance->getTransform()->getWorldMatrix());
+        }
+
+        // [§3.9, passo 6; DV-33] O gizmo se posiciona no ponto médio dos objetos
+        // recebidos (Pedro: "O próprio gizmo"), na cópia da raiz, e a comita no
+        // lote do update. Seleção vazia: fica onde está, como na main de antes.
+        if (m_root && !m_operatingAssets.empty())
+        {
+            std::vector<glm::vec3> positions;
+            positions.reserve(m_operatingAssets.size());
+            for(const auto& [id, instance] : m_operatingAssets)
+            {
+                positions.push_back(instance->getTransform()->getPosition(true));
+            }
+
+            getGizmoTransform()->setPosition(MathUtils::centroid(positions));
+            ThreadRegistry::current()->queueCommit(*m_root);
         }
     }
 
@@ -681,8 +770,9 @@ protected:
         }
     }
 
-    // Instancia e configura o selector do gizmo. Chamar do initializeOverlay()
-    // da classe concreta, quando a cena de overlay já existe.
+    // Instancia e configura o selector do gizmo; chamado pelo createGizmo. O
+    // picking das peças usa só a sobrecarga sobre as cópias (§3.9): a cena e a
+    // câmera ligadas aqui não entram nele.
     void attachSelector(SceneType* overlayScene, CameraAsset3dInstance<TransformType>* camera) {
         m_overlayScene = overlayScene;
         m_selector = std::make_unique<SelectorType>();
@@ -690,48 +780,30 @@ protected:
         m_selector->setCamera(camera);
     }
 
-    // --- Contrato do renderer concreto: TUDO roda na render thread ---
-
-    // Cria cena/view/factory do overlay. false = tentar de novo depois.
-    virtual bool initializeOverlay() = 0;
-
-    // Cria o nó root do gizmo (entity + transform são específicos do renderer)
-    // e ENTREGA A POSSE para a base. Chamado uma única vez, logo após o
-    // initializeOverlay() bem-sucedido. Não passa pela cena de overlay de
-    // propósito: a cena seria dona dele, e o root precisa ser do sistema.
-    virtual std::unique_ptr<MeshAsset3dInstance<TransformType>> createRoot() = 0;
-
-    // Enfileira a criação de uma peça na cena de overlay; retorna o id.
-    virtual int createPart(const Asset3dData& data,
-                           const std::vector<std::unique_ptr<MaterialData>>& materials) = 0;
-
-    // Roda o ciclo da cena de overlay (instanciar, systems, flush) FORA do frame.
-    virtual void updateOverlay(float deltaTime) = 0;
-
-    // Desenha a cena de overlay, DENTRO do frame já aberto pela cena principal.
-    virtual void renderOverlay() = 0;
-
-    // Prende a peça já instanciada ao root do gizmo.
-    virtual void attachPartToRoot(int partId) = 0;
-
-    std::array<GizmoPart, SLOT_COUNT> m_parts;
     std::array<int, SLOT_COUNT> m_partIds;
 
     // Mapa id-do-mesh (folha) → ação, construído uma vez após a instanciação.
     // Consultado pelo intersectGizmo no lugar de subir a hierarquia.
     std::unordered_map<int, GizmoAction> m_meshToAction;
     bool m_initialized = false;
-    bool m_pendingWiring = false;
 
-    // Root do gizmo: criado pela classe concreta (createRoot), possuído aqui.
-    std::unique_ptr<MeshAsset3dInstance<TransformType>> m_root;
+    // Cópia profunda da raiz do gizmo, com as peças na subárvore (o find do
+    // createGizmo). O original é da cena de overlay do renderer.
+    std::unique_ptr<NodeType> m_root;
+
+    // [DV-30] Os 9 modelos (dados), entregues no construtor.
+    std::array<GizmoPart, SLOT_COUNT> m_parts;
+
+    // [D43] A última escala da raiz mandada no lote (só comita quando muda).
+    std::optional<glm::vec3> m_committedGizmoScale;
 
     // Picking dos eixos: vive aqui (e não na classe concreta) porque o selector
     // é agnóstico — só precisa dos dois tipos do template.
     std::unique_ptr<SelectorType> m_selector;
     SceneType* m_overlayScene = nullptr;
 
-    // Câmera da cena 3D (emprestada — dono é o SceneRenderer). Agnóstica.
+    // Cópia da câmera da cena 3D (emprestada; a posse é de quem a buscou,
+    // Fase 5, item 5). Agnóstica.
     CameraAsset3dInstance<TransformType>* m_camera = nullptr;
 
     glm::vec3 m_currentCamPosition { glm::vec3(0, 0, 0) }; 
@@ -759,9 +831,54 @@ protected:
     float startingTurningAngle;
     float startingScaleFactorDistance;
 
-    int m_viewHeight;
-    int m_viewWidth;
     glm::vec2 m_currentPixel { glm::vec2(0, 0) };
+
+    // [DV-30, DV-34] Criação por comando: o create da cena de overlay só
+    // enfileira (D68), e a classe concreta conhece o transform do backend.
+    // Chamado uma vez pelo createGizmo, com a árvore do gizmo inteiro (Pedro:
+    // "Reusar o createPart"). Devolve o id pré-alocado da raiz.
+    virtual int createPart(const Asset3dData& data, const std::vector<std::unique_ptr<MaterialData>>& materials) = 0;
+
+    // [§3.10] O tamanho da view vem da cópia do ViewportConfig, que é do backend.
+    virtual glm::vec2 viewportSize() const = 0;
+
+private:
+    // [DV-30] O cálculo do MeshAsset3dInstance::getCompleteBoundingBox: a AABB
+    // {min, max} de todos os meshes descendentes, no espaço local do nó. A raiz
+    // que vem da factory não é mesh, então o método dela não está disponível.
+    static std::vector<glm::vec3> completeBoundingBox(NodeType& node) {
+        const glm::mat4 invNodeWorld = glm::inverse(node.getWorldMatrix());
+        glm::vec3 mn(0.0f), mx(0.0f);
+        bool hasGeometry = false;
+        accumulateLocalBounds(node, invNodeWorld, mn, mx, hasGeometry);
+        return { mn, mx };
+    }
+
+    static void accumulateLocalBounds(
+        Node& node, const glm::mat4& invNodeWorld,
+        glm::vec3& mn, glm::vec3& mx, bool& hasGeometry
+    ) {
+        if (auto* mesh = dynamic_cast<MeshAsset3dInstance<TransformType>*>(&node)) {
+            const std::vector<glm::vec3> bounds = mesh->getBoundingBox();
+            if (bounds.size() >= 2) {
+                // transform do mesh relativa ao nó consultado
+                const glm::mat4 rel = invNodeWorld * mesh->getWorldMatrix();
+                // 8 cantos da AABB local do mesh → espaço do nó consultado
+                for (int i = 0; i < 8; ++i) {
+                    const glm::vec3 corner(
+                        (i & 1) ? bounds[1].x : bounds[0].x,
+                        (i & 2) ? bounds[1].y : bounds[0].y,
+                        (i & 4) ? bounds[1].z : bounds[0].z);
+                    const glm::vec3 lc = glm::vec3(rel * glm::vec4(corner, 1.0f));
+                    if (!hasGeometry) { mn = mx = lc; hasGeometry = true; }
+                    else { mn = glm::min(mn, lc); mx = glm::max(mx, lc); }
+                }
+            }
+        }
+        for (auto& child : node.children) {
+            accumulateLocalBounds(*child, invNodeWorld, mn, mx, hasGeometry);
+        }
+    }
 };
 
 namespace gizmo {

@@ -10,11 +10,14 @@
 #include <ranges>
 #include <concepts>
 #include <type_traits>
+#include <future>
 
 #include <core/concepts/EngineConcepts.h>
 #include <core/assets/instanceFactory/Asset3dInstanceFactory.h>
 #include <core/data/assets/Asset3dData.h>
 #include <core/SceneScopeSystem.h>
+#include <core/threading/EngineThread.h>
+#include <core/threading/EngineThreadCommand.h>
 
 using namespace std;
 
@@ -43,8 +46,8 @@ namespace lite
         using SceneAsset3dFactory = InstanceFactory;
         using SceneUIRenderer = UIRenderer; 
 
-        // ownerThread: thread dona, imutável depois da construção [D68]. Quem a
-        // preenche é o renderer, na Fase 3; até lá, chega nula.
+        // ownerThread: thread dona, imutável depois da construção [D68]. O
+        // renderer passa a si mesmo.
         Scene(
             EngineThread* ownerThread,
             std::unique_ptr<InstanceFactory> asset3dFactory,
@@ -52,43 +55,49 @@ namespace lite
         )
         : m_asset3dFactory(std::move(asset3dFactory))
         , m_uiRenderer(std::move(uiRenderer))
-        , m_ownerThread(ownerThread)
-        , m_systems(std::vector<std::unique_ptr<SceneScopeSystem>>()){}
+        , m_ownerThread(ownerThread){}
 
-        // deepIds: quando true, TODOS os nós da árvore instanciada recebem ids
-        // (mesmo espaço de numeração da raiz), permitindo endereçar subobjetos
-        // (picking, seleção). Default false — atribuição profunda tem custo por
-        // nó e em gameplay normalmente só a raiz importa.
-        int create(const Asset3dData& data, const std::vector<std::unique_ptr<MaterialData>>& materials, TransformType transform, bool deepIds = false) {
-            // A entrada da fila leva uma cópia PRÓPRIA dos materiais (mesmo
-            // tratamento que data.clone() dá à árvore): unique_ptr não é
-            // copiável, e a instanciação acontece depois, na render thread.
-            std::vector<std::unique_ptr<MaterialData>> materialsCopy;
-            materialsCopy.reserve(materials.size());
+        // [D7, D51] Comando: pré-aloca o id no contador da thread dona e o
+        // devolve na hora; a instanciação roda no flush da dona (passo 3). Pode
+        // ser chamado de outra thread (D68): só enfileira, não lê o estado.
+        // deepIds: sem efeito desde a Fase 3, porque todo nó recebe um id do
+        // contador ao se registrar (D51).
+        int create(const Asset3dData& data, const std::vector<std::unique_ptr<MaterialData>>& materials, TransformType transform, bool /*deepIds*/ = false) {
+            // O comando leva cópias PRÓPRIAS dos dados e dos materiais (como
+            // antes): unique_ptr não é copiável, e a instanciação acontece
+            // depois, na thread dona. Ficam em shared_ptr porque o
+            // std::function exige uma lambda copiável (D16).
+            auto materialsCopy = std::make_shared<std::vector<std::unique_ptr<MaterialData>>>();
+            materialsCopy->reserve(materials.size());
             for (const auto& material : materials) {
-                materialsCopy.push_back(material ? material->clone() : nullptr);
+                materialsCopy->push_back(material ? material->clone() : nullptr);
             }
+            std::shared_ptr<Asset3dData> dataCopy = data.clone();
 
-            std::lock_guard<std::mutex> lock(m_instancesMutex);
-            m_creatingObjects.push_back({ ++m_lastId, data.clone(), std::move(materialsCopy), transform, deepIds });
-            return m_lastId;
+            const int id = m_ownerThread->allocateId();
+
+            CreateCommand command;
+            command.instantiate = [this, id, dataCopy, materialsCopy, transform]() {
+                // A raiz se registra com o id pré-alocado [DV-06].
+                Asset3DReference instance = m_asset3dFactory->instantiateAsset(*dataCopy, transform, *materialsCopy, m_ownerThread, id);
+                if (instance) {
+                    // [D52/DV-14] Esta Scene como dona da raiz e de todos os filhos.
+                    assignOwnerScene(*instance);
+                }
+                std::lock_guard<std::mutex> lock(m_instancesMutex);
+                m_3dInstances.emplace(id, std::move(instance));
+            };
+            m_ownerThread->enqueue(std::move(command));
+            return id;
         }
 
+        // [D35] Não bloqueia: devolve nulo se o id não estiver instanciado.
+        // Só na dona (R1).
         AssetType* get(int id) {
-            std::unique_lock<std::mutex> lock(m_instancesMutex);
+            std::lock_guard<std::mutex> lock(m_instancesMutex);
 
             auto it = m_3dInstances.find(id);
-            if (it != m_3dInstances.end()) return it->second.get();
-
-            bool inQueue = std::any_of(m_creatingObjects.begin(), m_creatingObjects.end(),
-                                       [id](const CreationEntry& e){ return e.id == id; });
-            if (!inQueue) return nullptr;
-
-            m_instantiatedCV.wait(lock, [&]{
-                return m_3dInstances.contains(id);
-            });
-
-            return m_3dInstances.at(id).get();
+            return it != m_3dInstances.end() ? it->second.get() : nullptr;
         }
 
         // Busca por id em TODA a hierarquia (raízes e filhos com deepIds).
@@ -110,13 +119,21 @@ namespace lite
             return nullptr;
         }
 
-        std::vector<AssetType*> find(std::function<bool(AssetType*)> criteria) {
-            std::lock_guard<std::mutex> lock(m_instancesMutex);
-            std::vector<AssetType*> result;
-            for (const auto& [key, value] : m_3dInstances) {
-                if (criteria(value.get())) result.push_back(value.get());
-            }
-            return result;
+        // [D7, D52] Comando: no flush da dona (passo 6), o predicado roda sobre
+        // os objetos desta Scene (sceneFilter = this), e quem chama recebe as
+        // cópias profundas (D15, D50). Pode ser chamado de outra thread (D68).
+        // O predicado testa isDeleted() primeiro (R5).
+        std::future<CopyList> find(std::function<bool(AssetType*)> criteria) {
+            FindCommand command;
+            command.sceneFilter = this;
+            command.match = [criteria](EngineThreadBounded* object) {
+                AssetType* asset = dynamic_cast<AssetType*>(object);
+                return asset != nullptr && criteria(asset);
+            };
+            command.promise = std::make_shared<std::promise<CopyList>>();
+            std::future<CopyList> copies = command.promise->get_future();
+            m_ownerThread->enqueue(std::move(command));
+            return copies;
         }
 
         std::vector<AssetType*> getAll()
@@ -136,112 +153,41 @@ namespace lite
             return instances;
         }
 
+        // [D7, D23] Comando: a marcação acontece no flush da dona (passo 4), e
+        // a destruição no flush seguinte (finalizeDeletion, D25). Pode ser
+        // chamado de outra thread (D68). Devolve true: o comando foi
+        // enfileirado.
         bool destroy(int id) {
-            std::lock_guard<std::mutex> lock(m_instancesMutex);
-            if(this->m_3dInstances.contains(id))
-            {
-                if( this->m_asset3dFactory->destroyAsset(this->m_3dInstances.at(id).get()) )
-                {
-                    // this->m_3dInstances.erase(id);
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        bool destroy(Asset3DReference instance) {
-            std::lock_guard<std::mutex> lock(m_instancesMutex);
-            //FIXME: TEM QUE HAVER UMA FORMA MAIS EFICIENTE DE FAZER ISSO,
-            // A CENA PODE TER MUITOS OBETOS E SERÁ RUIM ITERAR EM TODOS
-            for (auto it = m_3dInstances.begin(); it != m_3dInstances.end(); ++it) {
-                if (it->second.get() == instance.get()) {
-                    if( this->m_asset3dFactory->destroyAsset(it->second.get()) )
-                    {
-                        // this->m_3dInstances.erase(it);
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
-
-        virtual bool prepareRender() { return true; }
-        virtual bool finishRender() { return true; }
-
-        virtual bool update(float deltaTime = 0.0f)
-        {
-            /*TODO: MAIN LOOP VAI SER AQUI?
-                    CASO SIM, TALVEZ O CICLO SEJA
-                    1. PROCESSA INPUT
-                        1.1 VAIU SER NECESSÁRIO UMA INTERFACE COMUM PARA INPUT ?
-                    2. PROCESSA LÓGICA DE GAME (NO MOMENTO, SÓ A ATUALIZAÇÃO DO CURSOR)
-                        2.1 COMO FAZER ISSO AGNÓSTICO?
-                        2.2 NO FUTURO ELE VAI LUPAR ENTRE OS ASSETS E INVOCAR AS LÓGICAS DELES E DE SEUS COMPONENTES
-            */
-
-            instantiate();
-
-            for(auto& system : m_systems) system->onFrameBegin(deltaTime);
-
-            if(this->m_uiRenderer) this->m_uiRenderer->update();
-
-            if(this->prepareRender())
-            {
-                for(auto& system : m_systems) system->onRenderPrepared(deltaTime);
-
-                for(auto& system : m_systems) system->preRenderScene(deltaTime);
-
-                renderScene();
-
-                for(auto& system : m_systems) system->postRenderScene(deltaTime);
-
-                this->renderUI();
-
-                for(auto& system : m_systems) system->onSceneRendered(deltaTime);
-
-                this->finishRender();
-            }
-
-            for(auto& system : m_systems) system->onFrameEnd(deltaTime);
-
+            DestroyCommand command;
+            command.target = Handle{ m_ownerThread, id };
+            m_ownerThread->enqueue(std::move(command));
             return true;
         }
 
-        // THREADING: registrar/remover antes de SceneRenderer::start() (main
-        // thread) ou via postCommand (render thread) — o vetor não tem lock.
-        void addSystem(std::unique_ptr<SceneScopeSystem> system) { m_systems.push_back(std::move(system)); }
-
-        // A Scene é dona dos systems: remover DESTRÓI o system, na thread de
-        // quem chamar.
-        void removeSystem(SceneScopeSystem* system) {
-            m_systems.erase(
-                std::remove_if(
-                    m_systems.begin(),
-                    m_systems.end(),
-                    [system](const std::unique_ptr<SceneScopeSystem>& current){
-                        return current.get() == system;
-                    }
-                ),
-                m_systems.end()
-            );
+        bool destroy(Asset3DReference instance) {
+            // [D7, D23] O mesmo comando, pelo id do objeto (D68: não lê o mapa).
+            return destroy(instance->getId());
         }
 
-        template<SystemConcept SystemType>
-        SystemType* getSystemOfType(){
-            
-            for(auto& system : m_systems)
-            {
-                SystemType* systemRequested = nullptr;
-                if( systemRequested = dynamic_cast<SystemType*>(system.get()) )
-                {
-                    return systemRequested;
-                }
-            }
-
-            return nullptr;
+        // [D25, D69] Passo 2 do flush N+1, chamado pelo finalizeDeletion do
+        // renderer: libera a GPU da raiz (destroyAsset da factory) e faz o
+        // erase que estava comentado (O2); os destrutores desregistram a
+        // subárvore. Um id que não é raiz desta Scene é ignorado: os filhos
+        // saem junto com a raiz.
+        bool finalizeDeletion(int id) {
+            std::lock_guard<std::mutex> lock(m_instancesMutex);
+            auto it = m_3dInstances.find(id);
+            if (it == m_3dInstances.end()) return false;
+            m_asset3dFactory->destroyAsset(it->second.get());
+            m_3dInstances.erase(it);
+            return true;
         }
+
+        // Fases de render: o update do renderer as chama, intercaladas com os
+        // hooks dos systems da thread, na ordem de sempre (D63, §3.8).
+        virtual bool prepareRender() { return true; }
+        virtual bool renderScene() = 0;
+        virtual bool finishRender() { return true; }
 
         UIRenderer* getCurrentUI()
         {
@@ -249,8 +195,6 @@ namespace lite
         }
 
     protected:
-
-        virtual bool renderScene() = 0;
 
         // Composição da UI por cima da cena, dentro do frame aberto. A base não
         // conhece o renderer gráfico concreto — a implementação (ex.:
@@ -265,42 +209,6 @@ namespace lite
 
 
     private:
-
-        struct CreationEntry {
-            int id;
-            std::unique_ptr<Asset3dData> data;
-            std::vector<std::unique_ptr<MaterialData>> materials;
-            TransformType transform;
-            bool deepIds = false;
-        };
-
-        void instantiate() {
-            std::vector<CreationEntry> batch;
-            {
-                std::lock_guard<std::mutex> lock(m_instancesMutex);
-                batch = std::move(m_creatingObjects);
-            }
-
-            for (auto& entry : batch) {
-                Asset3DReference instance = m_asset3dFactory->instantiateAsset(*entry.data, entry.transform, entry.materials, m_ownerThread);
-                {
-                    std::lock_guard<std::mutex> lock(m_instancesMutex);
-                    if (instance) {
-                        // A raiz recebe o MESMO id pré-alocado no create()
-                        // (chave do mapa); filhos entram no mesmo espaço de
-                        // numeração quando deepIds.
-                        instance->setId(entry.id);
-                        if (entry.deepIds) {
-                            assignChildIds(*instance);
-                        }
-                        // [D52/DV-14] Esta Scene como dona da raiz e de todos os filhos.
-                        assignOwnerScene(*instance);
-                    }
-                    m_3dInstances.emplace(entry.id, std::move(instance));
-                }
-                m_instantiatedCV.notify_all();
-            }
-        }
 
         // Percurso em profundidade atrás de um id. Chamar com m_instancesMutex
         // adquirido (getNode).
@@ -317,19 +225,8 @@ namespace lite
             return nullptr;
         }
 
-        // Atribui ids a toda a subárvore (percurso determinístico, mesmo espaço
-        // de m_lastId). Chamar com m_instancesMutex adquirido.
-        void assignChildIds(Node& node) {
-            for (auto& child : node.children) {
-                if (auto* instance = dynamic_cast<Asset3dInstance<TransformType>*>(child.get())) {
-                    instance->setId(++m_lastId);
-                }
-                assignChildIds(*child);
-            }
-        }
-
         // [D52/DV-14] Grava esta Scene como dona em toda a subárvore (raiz e
-        // filhos). Chamado no instantiate, junto do assignChildIds.
+        // filhos). Chamado na instanciação do create, no flush da dona.
         void assignOwnerScene(Node& node) {
             if (auto* instance = dynamic_cast<Asset3dInstance<TransformType>*>(&node)) {
                 instance->setOwnerScene(this);
@@ -341,11 +238,7 @@ namespace lite
 
         // [D68] Thread dona, imutável depois da construção.
         EngineThread* const m_ownerThread;
-        int m_lastId = 0;
-        std::vector<std::unique_ptr<SceneScopeSystem>> m_systems;
-        std::vector<CreationEntry> m_creatingObjects;
         std::mutex m_instancesMutex;
-        std::condition_variable m_instantiatedCV;
     };
 
 }

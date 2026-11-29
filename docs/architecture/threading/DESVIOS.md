@@ -36,7 +36,7 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 ### DV-04 — INDEFINIDO: como o flush lê a Scene dona do objeto (L2)
 - **Handoff (D52; §3.4, passo 6):** o flush aplica o filtro da Scene (`FindCommand::sceneFilter`, `const void*`) antes do `match`.
 - **Lacuna:** a `EngineThreadBounded` da Parte 4 não expõe a Scene, e a D52 põe a referência no `Asset3dInstance` (template, Fase 2). Opções levantadas: (a) método virtual na `EngineThreadBounded` que devolve a Scene como `const void*` (padrão `nullptr`), sobrescrito pelo `Asset3dInstance`; (b) membro `const void*` na própria `EngineThreadBounded`, com setter protegido (tira a referência do `Asset3dInstance`).
-- **Situação:** sem resposta; não impeditivo na Fase 1. O flush ainda **não** filtra pela Scene. Volta a ser pergunta quando a Scene passar a usar o find (Fase 3).
+- **Situação:** respondida na Fase 3 (ver DV-23): virtual na `EngineThreadBounded`.
 
 ### DV-05 — INDEFINIDO: afinidade dos descendentes na cópia profunda (L3)
 - **Handoff (§3.4, passo 6; §3.6):** o flush ajusta "afinidade = caller" na cópia; a cópia do `Asset3dInstance` é profunda (D50).
@@ -46,13 +46,13 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 ### DV-06 — INDEFINIDO: registro da raiz com o id pré-alocado (L4)
 - **Handoff (D51; notas da Parte 4):** o `create` pré-aloca o id; ao instanciar, a raiz recebe esse id e o registro usa esse id.
 - **Lacuna:** o construtor `EngineThreadBounded(EngineThread* owner)` sempre registra com um id novo do contador. Opções levantadas: (a) segundo construtor `(EngineThread* owner, int id)`; (b) método protegido no estilo do `setId` de hoje, que move a entrada do registro (o id novo fica perdido).
-- **Situação:** sem resposta; não impeditivo na Fase 1 (nada instancia ainda). Volta a ser pergunta quando a raiz passar a ser registrada (Fases 2/3).
+- **Situação:** respondida na Fase 3 (ver DV-22): construtor com id.
 
 ### DV-07 — INDEFINIDO: em que thread os systems são destruídos (L5)
 - **Handoff (D39, D54):** os systems ficam na `EngineThread`; a sequência do `stop()` não fala deles.
 - **Código:** hoje eles morrem no `cleanup()` do renderer (`m_scene.reset()`), na render thread, antes do `Engine`.
 - **Lacuna:** opções levantadas: (a) a base os destrói na própria thread, logo antes do `cleanup()`; (b) a base dá ao `cleanup()` da filha um jeito protegido de destruí-los; (c) deixar que morram no destrutor.
-- **Situação:** sem resposta; não impeditivo na Fase 1. Sem tratamento: eles morrem com a `EngineThread`, na thread que a destrói (a main), o que é errado para os systems com recurso de GPU.
+- **Situação:** respondida na Fase 3 (ver DV-21): método protegido para a filha.
 
 ### DV-08 — INDEFINIDO: falha do `setup()` (L6)
 - **Handoff (Parte 4):** "setup (false → direto para o cleanup, como hoje)".
@@ -154,3 +154,242 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
   - `cpuPositions`, `cpuNormals` e `cpuIndices` saíram. A geometria passou para `m_positions`, `m_normals` e `m_indices`, privados e com os mesmos tipos, e só sai pelos getters. A factory preenche por `setGeometry(positions, normals, indices)`.
   - A cópia da D56 copia os membros privados, com o mesmo TODO.
   - `boundsMin`/`boundsMax` continuam públicos, porque ficaram fora do pedido.
+
+---
+
+## Fase 3
+
+> As perguntas foram feitas antes da implementação (2026-11-16), e o Pedro respondeu todas.
+> **Regra nova (2026-11-16):** "isso já foi explicitamente decidido antes, você está fazendo perguntas sobre decisões já tomadas? Se sim, só faça perguntas sobre decisões já tomadas caso elas criem impeditivos, não caso existam alternativas, as alternativas já foram pensadas no processo que levaram a esse documento." Daqui em diante, só se pergunta o que impede a implementação.
+
+### DV-20 — Renderer: nomes, lançamento e sequência dos hooks
+- **Handoff (D61; Fase 3, item 1; §3.3, §3.8):** o renderer "vira a SceneRendererThread", herda de `ManagedEngineThread`, e a main chama `render.launch()`. A sequência dos hooks pode ficar no `update` do renderer.
+- **Respostas do Pedro (2026-11-16):**
+  - Nomes: "Manter os nomes".
+  - Lançamento: "A main chama launch()".
+  - Hooks: "No update do renderer", com a regra acima.
+- **Feito:**
+  - O `SceneRenderer` (core, ainda template) herda de `ManagedEngineThread` e passa à base o nome `"render"`. Saíram o laço próprio, o `waitStart`, o `postCommand`/`processCommands`, a câmera pendente (D34) e os virtuais `setIBL`/`addDirectionalLight`/`resize` (D38).
+  - O `FilamentSceneRenderer` mantém o nome e não se lança mais; a `main.cpp` ganhou `sceneRenderer.launch()` antes do `waitReady()`.
+  - O `update(dt)` do renderer faz a sequência dos 6 hooks com os `systems()` da thread, na ordem de antes, intercalada com as fases da Scene. O `renderScene` passou a público.
+  - Como consequência, o `Scene::update` saiu: o `instantiate` foi para o flush, e os hooks foram para o renderer.
+
+### DV-21 — Systems destruídos na thread (DV-07)
+- **Resposta do Pedro (2026-11-16):** "Método protegido p/ a filha".
+- **Feito:** `EngineThread::destroySystems()` (protegido). O `cleanup()` do renderer o chama primeiro, na render thread e antes do Engine.
+
+### DV-22 — Raiz registrada com o id pré-alocado (DV-06) e ids unificados (DV-12)
+- **Resposta do Pedro (2026-11-16):** "Construtor com id".
+- **Feito:**
+  - Novo construtor `EngineThreadBounded(owner, id)`, que usa um `registerObject(obj, id)` novo. O id pré-alocado desce por um parâmetro novo, `rootId`, do `instantiateAsset` até o construtor da raiz (`Asset3dInstance` e `FilamentAsset3dInstance` com id).
+  - O `m_id`/`getId`/`setId` do `Asset3dInstance` saiu: o `getId` agora vem da base.
+  - O `m_lastId` e o `assignChildIds` saíram (D51): todo nó recebe um id do contador ao se registrar. O parâmetro `deepIds` do `create` continua na assinatura, sem efeito, para não mexer nos chamadores.
+
+### DV-23 — Filtro da Scene no flush (DV-04)
+- **Resposta do Pedro (2026-11-16):** "Virtual na EngineThreadBounded", depois de pedir um lembrete do que é o `sceneFilter`.
+- **Feito:** a `EngineThreadBounded` ganhou `virtual const void* getOwnerScene() const` (que devolve `nullptr`), e o `Asset3dInstance` o sobrescreve. O passo 6 do flush descarta, antes do predicado, os objetos cuja Scene dona não é o `sceneFilter`. O `Scene::find` virou `FindCommand`, com `sceneFilter = this`, e devolve um `std::future<CopyList>`.
+
+### DV-24 — Caminho da deleção até a GPU e o erase
+- **Lacuna:** o `destroyFilament3dAsset` é privado na factory, a factory e o mapa são membros protegidos da Scene, e o handoff só diz que o `destroyAsset` "deixa de marcar".
+- **Resposta do Pedro (2026-11-16):** "Scene + destroyAsset, mas marque um memory, pois estou tendo a impressão que a fronteira entre os módulos está sendo ultrapassada." Antes disso, ele estranhou o enquadramento da pergunta (o momento já é fixado pelo ciclo da `EngineThread`), e ela foi refeita.
+- **Feito:**
+  - `Scene::finalizeDeletion(id)` (público) chama o `destroyAsset` e faz o `erase` reativado (O2).
+  - O `destroyAsset` (interface do core e Filament) libera a GPU na hora, via `destroyFilament3dAsset`. Saíram o `m_deleted3dInstances` e o `flushDeletedFilament3dAssets`.
+  - O `finalizeDeletion` do renderer resolve cada id, lê a Scene dona (`getOwnerScene`) e a converte de volta para o tipo `Scene<...>` base das duas cenas.
+  - Saiu o `m_isDeleted`/`markAsDeleted` da `FilamentAsset3dInstance` (o flag é o do core), e saiu o flush de deleção do `finishRender` da `FilamentScene` e da `FilamentOverlayScene`.
+  - Memória: `deletion-module-boundary-concern.md`.
+
+### DV-25 — Chamadores das APIs que saíram
+- **Resposta do Pedro (2026-11-16):** "Comentar com TODO [Fase 7]".
+- **Feito:**
+  - Na `main.cpp`: o `setCameraState` e o `postCommand` do wireframe estão comentados. Os quatro `getSystemOfType` também estão comentados, e as variáveis ficaram com `nullptr`, que é o mínimo para compilar.
+  - Nos configurers: os `scene->addSystem`, o `setIBL`, o `addDirectionalLight`, o `setCameraState` e o `getSystemOfType` do callback seleção → gizmo estão comentados, e no gizmo também a montagem das peças e o `attachTo`.
+  - A linha do `getSystemOfType` do Deletar saiu, como manda a D71.
+- **Aplicado pelo mesmo critério, a avisar:**
+  - O `intersect(origin, ray, cone)` do selector, que quebrou com o `find` novo, ficou comentado com `TODO [Fase 5]` e devolve -1. Restaurado na DV-33 (2026-11-27).
+  - A lógica do gizmo perdeu a chamada do `mapMeshesToAction`, também com `TODO [Fase 5]`.
+
+### DV-26 — Posse das configs, do HighlightSet e do UISurface
+- **Resposta do Pedro (2026-11-16):** "Membros do renderer".
+- **Feito:**
+  - O `FilamentSceneRenderer` guarda os originais em `unique_ptr` e oferece `createIblConfig`, `createDirectionalLightConfig`, `createViewportConfig`, `createHighlightSet` e `createUISurface` para a tarefa de setup. Na Fase 3, ninguém os chama.
+  - O `cleanup` os destrói antes do Engine. O `m_ibl` e o `m_lightEntity` do renderer foram para as configs.
+
+### DV-27 — Encaixe das peças do gizmo (D66)
+- **Lacuna:** o `create` é comando, então as peças só são instanciadas no flush seguinte à tarefa de setup. O encaixe precisa vir antes de a SceneThread receber a cópia da raiz.
+- **Resposta do Pedro (2026-11-16):** "invoke na própria thread".
+- **Feito:** o `createGizmo` do `FilamentGizmoRenderSystem` faz os `create` das peças e depois um `invoke` para a própria render thread, com o evento vazio `GizmoPartsCreatedEvent`. No flush seguinte, os creates vêm no passo 3, o encaixe no passo 5 e os finds no passo 6.
+- **Substituída pela DV-30 (2026-11-17):** a classe de render do gizmo foi apagada; as peças nascem por comando a partir da SceneThread, e o encaixe vai pelo parent do `applyChanges` (DV-31).
+
+### DV-28 — UIRenderer sem update/render
+- **Código:** o `UIRenderer<R>` do core declarava `update()` e `render(R*)` como virtuais puros, que são justamente o upload e o desenho que foram para o `UISurface`.
+- **Resposta do Pedro (2026-11-16):** "Tirar da interface do core".
+- **Feito:**
+  - O `update`/`render` saíram da interface e do `CEF_Filament_UIRendererThreaded`, junto com a textura, o quad, o material, a view, o `createFilamentResources`/`destroyFilamentResources` e o `getView`.
+  - O `OnPaint`, o double buffer e o `m_uploadBuffer` ficam até a Fase 6.
+  - O `FilamentScene::renderUI` saiu, porque desenhava pela classe do CEF.
+
+### DV-29 — Diretriz "Não renomeie" (§0.2) descartada
+- **Handoff (§0.2):** "Não renomeie classes, métodos ou conceitos existentes ou definidos aqui". Os systems mantêm o nome, inclusive o `GizmoSystem`/`FilamentGizmoSystem`.
+- **Pedro (2026-11-16), avaliando o `FilamentGizmoSystem`, que ficou vazio depois da divisão do gizmo:** "Descarte essa diretriz."
+- **Situação:** renomear deixou de ser proibido, mas continua sendo decisão dele. A divisão do gizmo (§3.10) está em revisão: ele vê o gizmo como lógica da cena, um system da SceneThread que manda comandos para o renderer. Resolvida na DV-30.
+
+### Notas da Fase 3 (consequências do texto, sem pergunta)
+- **Configs:** `IblConfig`, `DirectionalLightConfig` e `ViewportConfig` ficaram no backend (`include/filament/scene/config/`), com os nomes do handoff, porque o `applyChanges` chama a Filament.
+  - A criação já aplica os valores iniciais, como o `setIBL`, o `addDirectionalLight` e o `resize` faziam.
+  - A luz atualiza a entidade pelos setters do `LightManager` quando um valor muda.
+- **`HighlightSet`:** está no core (`include/core/scene/HighlightSet.h`) e guarda os ids num `std::set<int>`.
+  - O wireframe recebe o original por `setHighlightSet`. No `onFrameBegin`, compara os ids com os últimos aplicados e, se mudaram, resolve cada id com `findObject`, ignora os já marcados e reconstrói uma vez só.
+  - No `onFrameEnd`, a limpeza usa o `markedForDeletion()`, lido pela thread dona dos meshes rastreados.
+- **`UISurface`:** fica em `include/filament/ui/UISurface.h`. O código da Filament que saiu da classe do CEF foi movido sem alteração.
+  - O frame é um `UISurface::Frame` (pixels RGBA + largura + altura), e o upload segura o `shared_ptr` até o callback do descriptor.
+  - No `update` do renderer, o upload ocupa o lugar do "update da UI", e o desenho ocupa o lugar do `renderUI`.
+- **Gizmo dividido (§3.10), substituído pela DV-30:** o `FilamentGizmoRenderSystem`, que é novo, recebeu a cena de overlay, a view, a criação da raiz e das peças (com as `GizmoParts`), o encaixe e o render pass.
+  - A lógica (`GizmoSystem`/`FilamentGizmoSystem`) perdeu esses métodos, as peças e o `engine`; o construtor dela ficou `(viewHeight, viewWidth)`.
+  - O "ciclo fora do frame" do overlay deixou de existir: o flush do renderer absorveu a instanciação e a deleção.
+- **Scene:**
+  - O `create` virou `CreateCommand`. Os dados e os materiais clonados vão em `shared_ptr`, porque o `std::function` exige lambda copiável (D16).
+  - O `get` não bloqueia (D35).
+  - O `destroy(id)` virou `DestroyCommand` e devolve `true` (enfileirado). A sobrecarga com `unique_ptr` usa o id do objeto.
+  - Saíram o `m_systems`, o `addSystem`, o `removeSystem` e o `getSystemOfType`. O `getNode` e o `getAll` não mudaram.
+
+### Revisão do gizmo (2026-11-17)
+
+> O Pedro avaliou a divisão do gizmo e decidiu: "O gizmo é uma forma de manipular objetos da cena, ele não é de render, ele é uma lógica da cena [...] Ele deveria mais ser um sistema no SceneThread que faz comandos para o SceneRenderThread." Depois: "ok, implemente assim". As escolhas abaixo foram respondidas antes da implementação.
+
+### DV-30 — Gizmo como system da SceneThread; overlay genérico no renderer
+- **Handoff:** §3.10, D66 e Fase 3, item 7 (classe nova de render do gizmo no renderer; raiz e peças criadas no setup do renderer); Fase 5, itens 1, 4 e 5.
+- **Respostas do Pedro (2026-11-17):**
+  - Escopo: "Antecipar a SceneThread" (o item 1 da Fase 5, com a parte do gizmo da Fase 5).
+  - Overlay: "Overlay genérico do renderer".
+  - Input: "Manter o digestInput".
+- **Feito:**
+  - **`SceneThread : ManagedEngineThread`** (`include/core/scene/SceneThread.h`, `core/src/scene/SceneThread.cpp`), com o nome `"scene"`:
+    - o `update` chama o `onFrameBegin` e depois o `onFrameEnd` dos systems e manda o lote dos commits (DV-32);
+    - sem originais, o `finalizeDeletion` não faz nada;
+    - o `cleanup` destrói os systems.
+  - **Overlay no renderer:** o `FilamentGizmoRenderSystem` foi apagado, e a cena, a view e o render pass do overlay foram para o `FilamentSceneRenderer`:
+    - criados no `setup`;
+    - desenhados no `update`, depois dos `postRenderScene` e antes da UI;
+    - destruídos no `cleanup`, antes da câmera e do Engine.
+    - O `getOverlayScene()` entrega a cena ao gizmo.
+  - **`createGizmo(overlayScene)`, a tarefa de setup da SceneThread:** substitui a D66. O gizmo (`GizmoSystem`/`FilamentGizmoSystem`) recebeu de volta as `GizmoParts` no construtor, e o `createGizmo`:
+    1. faz o `create` da raiz (um `Asset3dData` vazio, `"gizmo_root"`) e das 9 peças;
+    2. faz o `find` das cópias e espera;
+    3. encaixa pelas cópias: cada peça vira filha da cópia da raiz (`addChild` + `setParent` do transitório);
+    4. comita as peças em lote.
+    - Os passos 1, 3 e 4 foram substituídos pela DV-34: um `create` só, sem encaixe.
+  - **Classe concreta:**
+    - `createRoot`/`createPart` fazem os `create` na cena de overlay, com o transform da Filament (o `createRoot` saiu na DV-34);
+    - `viewportSize()` lê a cópia do `ViewportConfig`, recebida por `setViewportConfig`;
+    - o construtor `(viewHeight, viewWidth)` saiu.
+  - **A lógica trabalha sobre as cópias:**
+    - a raiz (o `m_root` virou `unique_ptr<Asset3dInstance>`);
+    - a câmera (o `setCamera` recebe a cópia);
+    - os selecionados (`setOperatingAssets`).
+    - A escala da raiz e o arrasto dos selecionados escrevem nos transitórios e vão no lote do update. A raiz só é comitada quando a escala muda, porque o commit leva uma cópia profunda dela.
+  - **Picking:** o `intersectGizmo` usa a sobrecarga do selector sobre as cópias, com a cópia da raiz (§3.9). O `coneHalfAngle` ficou sem uso.
+  - **Bounding box da raiz:** a raiz que vem da factory não é mesh, então o cálculo do `getCompleteBoundingBox` foi copiado para um helper privado do gizmo.
+  - **Input:** o `digestInput(SDL_Event)` ficou. A chamada da `main.cpp` foi comentada com `TODO [Fase 4]`.
+  - **Configurer:** voltou a montar as `GizmoParts` e as entrega ao gizmo. O `setCamera` com o original foi comentado, com `TODO [Fase 7]`: a câmera e o `ViewportConfig` são cópias, e a tarefa de setup chama o `createGizmo`.
+- **Fica para as fases do plano:**
+  - os finds da câmera e do `ViewportConfig`, que são compartilhados entre os systems (Fase 5, item 5);
+  - o registro (`addSystem`/`addSetupTask`) e o lançamento da SceneThread (Fase 7).
+
+### DV-31 — Parent no applyChanges, com o id do pai como dado e transferência de posse
+- **Respostas do Pedro (2026-11-17):**
+  - Encaixe: "Faça o parent ser modificado no ApplyChange. Se o parent for uma cópia, procura o correspondente real na thred original".
+  - Como a cópia leva o pai: "Id do pai como dado, e um Memory para olhar isso com mais atenção, como isso afeta o resto do desenho."
+  - Posse: "Transferir a posse".
+- **Feito:**
+  - **`Asset3dInstance::getParentId()`:**
+    - no original, devolve o pai real;
+    - na cópia, devolve o pai copiado ao qual ela está ligada ou, no topo, o id que veio do original.
+    - O id do topo fica num campo novo, `m_parentId`, preenchido no construtor de cópia. A cópia da cópia o carrega.
+  - **`Asset3dInstance::applyParentChange(changed)`** (protegido): é chamado primeiro no `applyChanges` da `FilamentAsset3dInstance`, da `FilamentMeshAsset3dInstance` e da `FilamentCameraAsset3dInstance`. Se o id mudou:
+    1. acha o pai real com `findObject` na thread dona;
+    2. solta o nó de quem o possui;
+    3. entrega o nó ao `children` do novo pai;
+    4. parenteia o backend pelo `setParent` do transform.
+  - **Soltar uma raiz:**
+    - `EngineThread::releaseSceneRoot(scene, id)` é um virtual público que devolve `nullptr` na base.
+    - O `FilamentSceneRenderer` o sobrescreve: converte a referência da D52 (`const void*`) para o tipo da Scene, como o `finalizeDeletion`, e chama o `Scene::releaseRoot(id)`.
+    - O `Scene::releaseRoot(id)` é novo e público: tira a raiz do mapa sem destruí-la.
+    - **Os três saíram na DV-35**, e trocar o pai de uma raiz virou INDEFINIDO.
+  - Memória: `parent-id-as-data-in-copies.md`.
+- **INDEFINIDOS** (não implementados; nesses casos o `applyChanges` ignora a troca de pai):
+  - desligar o pai, com a cópia sem pai e o original com pai: não está definido para onde vai a posse;
+  - pai em outra thread, já marcado para deleção, o próprio nó ou um descendente dele;
+  - nó sem dono conhecido (fora de uma Scene e sem pai);
+  - trocar o pai de uma raiz, desde a DV-35;
+  - troca de pai entre Scenes diferentes: a Scene dona (D52) do nó movido não é atualizada, e a entidade continua na `filament::Scene` de origem. Hoje esse caso não é bloqueado.
+
+### DV-32 — Lote de commits na EngineThread base
+- **Lacuna:** o update da SceneThread "faz o enqueueBatch dos commits do update (D43)", mas o plano não dizia como os systems entregam as cópias.
+- **Resposta do Pedro (2026-11-17):** "Na EngineThread base".
+- **Feito:**
+  - `queueCommit(copia)` monta um `CommitCommand` com cópia própria (como o `commitAsync`) e o guarda num lote por thread dona.
+  - `sendQueuedCommits()` faz um `enqueueBatch` por thread dona.
+  - Os dois só rodam na própria thread (com assert), sem trava.
+  - A SceneThread manda o lote no fim do `update`, e o `createGizmo` manda o dele no fim da tarefa de setup.
+
+### Notas da revisão do gizmo
+- A `SceneThread` não chama `stop()` no destrutor, conforme o INDEFINIDO da DV-11.
+- `FilamentOverlayScene`: só os comentários mudaram, porque quem a desenha agora é o renderer.
+- A referência da D52 (`const void*`) ganhou mais um uso, o `releaseSceneRoot` do renderer. A memória `scene-owner-reference-const-void.md` registra isso. Esse uso saiu na DV-35.
+
+### DV-33 — A lógica de seleção de volta ao ObjectSelectorSystem (2026-11-27)
+- **Contexto:** o Pedro estranhou o `intersect` do selector comentado (DV-25). Ele esperava que a lógica continuasse no selector e fosse mandada como lambda, num comando, para a thread certa. À pergunta "Devolvo agora a lógica de seleção ao ObjectSelectorSystem?", respondeu "Sim, agora". É o item 3 da Fase 5 (§3.9), sem a chegada do clique.
+- **Respostas do Pedro (2026-11-27):**
+  - Clique: "Não faça o click chegar ao selector por enquanto, faça só quando for fazer os binds lá na frente, isso não precisa funcionar agora".
+  - Gizmo com ação em curso: "Predicado injetado".
+  - Ponto médio: "O próprio gizmo".
+- **Feito:**
+  - **Fases larga e fina:** o `intersect(origin, ray, cone)` voltou a funcionar.
+    - O predicado de antes viaja no `FindCommand`, com capturas por valor, e roda na dona da Scene, sobre os originais.
+    - O selector espera o future e faz a fase fina sobre as cópias.
+    - O trabalho fica num helper privado (`intersectCopies`), que também entrega as cópias. O `intersect` público as descarta.
+    - O predicado ganhou `if (node->parent) return false;`: o `find` da Fase 3 percorre todos os nós da Scene, e o de antes só via as raízes.
+  - **Seleção sobre cópias:** o `pick(origin, ray, cone, aditivo)` (privado) faz os passos 2 a 8 da §3.9:
+    1. acha a cópia atingida;
+    2. limpa a seleção, se o clique não é aditivo;
+    3. guarda a raiz copiada que possui o nó (`m_selectionCopies`);
+    4. atualiza o `HighlightSet`.
+    - O `addSelected` passou a deduplicar pelo id, e o `clearSelected` solta as raízes copiadas.
+  - **`HighlightSet`:** `setHighlightSet(copia)`. Os ids selecionados vão para a cópia, que é comitada no lote do update.
+  - **Deleção:** o `onFrameBegin` do selector solta as cópias com `isDeleted()` e as raízes copiadas que ficaram sem nó selecionado. Depois avisa o callback e atualiza o `HighlightSet`.
+  - **Predicado:** o `setPickingAllowed(std::function<bool()>)` guarda o "posso fazer o picking?", que o configurer monta na Fase 7.
+  - **Gizmo:** o `setOperatingAssets` põe a cópia da raiz no centroide dos objetos recebidos e a comita no lote. Com a seleção vazia, a raiz fica onde está, como na main de antes.
+- **Fica para a Fase 4** (com os binds):
+  - o registro do clique;
+  - o cálculo do raio a partir do pixel (cópia da câmera + tamanho da cópia do `ViewportConfig`);
+  - a consulta do predicado e a chamada do `pick` no `onFrameBegin`;
+  - a pergunta sobre o que fazer quando o predicado não foi definido.
+- **Não verificado pelo compilador:** o `pick` e o `findById` não têm chamador, então o template não os instancia e o build não checa o corpo deles por inteiro. O mesmo vale para o `createGizmo` da DV-30, que só a tarefa de setup da Fase 7 vai chamar.
+
+### DV-34 — O gizmo nasce num create só (2026-11-28)
+- **Contexto:** o Pedro perguntou por que o `releaseSceneRoot` existia. Só o encaixe das peças do gizmo (DV-30) chegava nele: cada peça nascia como raiz da Scene e trocava de pai pelo `applyChanges` (DV-31). Ele perguntou se as peças podiam já nascer filhas da raiz e, entre as duas formas apresentadas, escolheu "Um create só". A outra era um `create` com o id do pai, que mudaria o `CreateCommand`.
+- **Respostas do Pedro (2026-11-28):**
+  - Materiais: "Nome único por peça". Nos 9 FBX, as 3 peças de cada eixo usam o mesmo nome de material (`Axis_X_Red`, `Axis_Y_Green`, `Axis_Z_Blue`), e a factory acha o material pelo nome num mapa único da árvore toda.
+  - Como achar cada peça na cópia: "Por nome".
+  - Virtuais: "Reusar o createPart".
+- **Feito** (`GizmoSystem.h`, `FilamentGizmoSystem` .h/.cpp):
+  - O `createGizmo` monta um `Asset3dData` `"gizmo_root"` com clones das 9 peças como filhas e chama o `createPart` uma vez, com a árvore inteira. Os clones deixam o `m_parts` intacto.
+  - Cada clone recebe o nome do slot (`toString(GizmoAction)`, por exemplo `MOVE_X`). Os materiais da peça e o `materialName` dos meshes dela ganham o slot na frente (`MOVE_X/Axis_X_Red`), então cada peça continua com a própria `MaterialInstance`.
+  - O `find` pede só a raiz, que chega como cópia profunda, com as peças (§3.10). Cada peça é achada pelo nome, descendo a árvore: a factory processa o dado da raiz duas vezes, e as peças ficam sob um nó intermediário `"gizmo_root"`. O `m_partIds` é preenchido pelas cópias.
+  - Saíram o encaixe pelas cópias e os commits dele, o `createRoot` (base e Filament) e o `#include <set>`.
+- **Consequência:** nada chama mais o `applyParentChange` (DV-31) nem o `releaseSceneRoot`. A troca de pai pelo `applyChanges` continua no código, para qualquer nó que troque de pai. Na DV-35, o Pedro mandou remover o `releaseSceneRoot`.
+- **Riscos, não verificados (só aparecem em runtime, Fase 9):**
+  - hoje o local da raiz importada de cada FBX é aplicado duas vezes, porque a factory processa o dado da raiz duas vezes. Dentro da árvore do gizmo, ele passa a ser aplicado uma vez. Se algum desses locais não for a identidade, a peça muda de lugar, de rotação ou de tamanho;
+  - um mesh cujo `materialName` não casa com nenhum material caía no primeiro material da própria peça; agora cai no primeiro material do gizmo.
+- **Não verificado pelo compilador:** o `createGizmo` continua sem chamador (Fase 7), então o build não checa o corpo dele por inteiro.
+
+### DV-35 — O releaseSceneRoot saiu, e trocar o pai de uma raiz é INDEFINIDO (2026-11-28)
+- **Contexto:** o Pedro questionou o `releaseSceneRoot` na `EngineThread`: a Scene não deveria aparecer lá, e a base não fazia nada. Desde a DV-34, nada o chamava. As opções apresentadas foram uma base não-template da Scene, um callback de soltar por raiz, uma interface implementada só pelo renderer e a remoção.
+- **Resposta do Pedro (2026-11-28):** "Remover".
+- **Feito:**
+  - saíram o `EngineThread::releaseSceneRoot` (.h/.cpp), o override do `FilamentSceneRenderer` (.h/.cpp) e o `Scene::releaseRoot`;
+  - o `releaseFromOwner` só solta o nó do `children` do pai. Sem pai, devolve `false`, e o `applyParentChange` ignora a troca;
+  - saiu o `#include <cassert>` do `Asset3dInstance.h`, que só servia ao assert do release.
+- **INDEFINIDO:** trocar o pai de uma raiz, que é da Scene. O comentário fica no `releaseFromOwner`, junto do nó sem dono conhecido (DV-31), que cai no mesmo ponto.
+- **Consequência:** a posse transferida pelo `applyChanges` (DV-31) só vale para nós que já têm pai. A `EngineThread` não menciona mais a Scene. O `const void*` da D52 continua no filtro do `find` e no `finalizeDeletion` (D69).

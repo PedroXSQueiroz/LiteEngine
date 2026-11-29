@@ -54,6 +54,9 @@ void FilamentAsset3dInstance::applyChanges(const EngineThreadBounded& src, const
     // O handle liga a cópia ao original: ela saiu do copy() desta classe.
     const auto& changed = static_cast<const FilamentAsset3dInstance&>(src);
 
+    // [DV-31] O pai primeiro: o local da cópia é relativo ao pai dela.
+    applyParentChange(changed);
+
     if (name != changed.name) {
         name = changed.name;
     }

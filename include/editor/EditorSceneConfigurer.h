@@ -58,17 +58,21 @@ namespace lite{
             std::unique_ptr<ObjectSelectorSystem<SceneType, TransformType>> selector = getObjectSelectorSystem();
             std::unique_ptr<GizmoSystem<SceneOverlayGizmoType, TransformType>> gizmoSystem = getGizmoSystem(scene);
             selector->m_onSelectedObjectsChange.push_back([scene](std::set<Asset3dInstance<TransformType>*> selectedObjects){
-                GizmoSystem<SceneOverlayGizmoType, TransformType>* currentGizmoSystem = scene->getSystemOfType<GizmoSystem<SceneOverlayGizmoType, TransformType>>();
+                // TODO [Fase 7]: os systems saíram da Scene (D39); o getSystemOfType não
+                // existe mais. A ligação seleção → gizmo é refeita com as threads (§2.8).
+                GizmoSystem<SceneOverlayGizmoType, TransformType>* currentGizmoSystem = nullptr; // scene->getSystemOfType<GizmoSystem<SceneOverlayGizmoType, TransformType>>();
                 currentGizmoSystem->setOperatingAssets(
                     vector<Asset3dInstance<TransformType>*>(selectedObjects.begin(), selectedObjects.end())
                 );
             });
             
             
-            scene->addSystem(std::move( gizmoSystem ));
-            scene->addSystem(std::move( selector ));
-            scene->addSystem(getWireframeSystem(scene));
-            scene->addSystem(getNavigationSystem());
+            // TODO [Fase 7]: os systems saíram da Scene (D39); o configurer passa a
+            // usar o addSystem das threads.
+            // scene->addSystem(std::move( gizmoSystem ));
+            // scene->addSystem(std::move( selector ));
+            // scene->addSystem(getWireframeSystem(scene));
+            // scene->addSystem(getNavigationSystem());
 
             scene = configureUI(scene);
 
@@ -77,15 +81,17 @@ namespace lite{
             /*----------------------------------------------------------------------------
             SETUP LIGHTING (posted to render thread command queue)
             ----------------------------------------------------------------------------*/
+            // TODO [Fase 7]: o setIBL e o addDirectionalLight saíram (D38); viram
+            // IblConfig e DirectionalLightConfig, criados na tarefa de setup do renderer.
             std::string iblPath = "D:/Workspace/LiteEngine/3rd_party/filament/out/samples/assets/ibl/lightroom_14b";
-            m_renderer->setIBL(iblPath, 30000.0f);
+            // m_renderer->setIBL(iblPath, 30000.0f);
 
-            m_renderer->addDirectionalLight(
-                {1.0f, 1.0f, 0.95f},
-                100000.0f,
-                {0.6f, -1.0f, -0.8f},
-                false
-            );
+            // m_renderer->addDirectionalLight(
+            //     {1.0f, 1.0f, 0.95f},
+            //     100000.0f,
+            //     {0.6f, -1.0f, -0.8f},
+            //     false
+            // );
             
             return scene;    
         };
@@ -163,7 +169,6 @@ namespace lite{
             UIButtonElement<UIRendererType>* deleteModelButton = createButton(uiRenderer, "Deletar");
             // [O1/R14] Captura por valor, mesmo motivo do Carregar.
             deleteModelButton->registerEvent("click", [this, scene, uiInput](UIRendererType*, int, std::string) {
-                ObjectSelectorSystem<SceneType, TransformType>* selector = scene->getSystemOfType<ObjectSelectorSystem<SceneType, TransformType>>();
                 //TODO: OBTER INSTANCIAS SELECIONADAS, RETORNAR m_selectedObjects DE DENTRO DO SELECTOR
                 // REMOVER DA CENA. LIMPAR MEMÓRIA
                 

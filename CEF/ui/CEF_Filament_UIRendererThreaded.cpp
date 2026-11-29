@@ -51,9 +51,8 @@ bool CEF_Filament_UIRendererThreaded::start() {
         this->m_uiAppReady = true;
     });
 
-    // Recursos Filament NÃO são criados aqui: start() pode rodar em qualquer thread
-    // (a main chama), e o Engine exige thread affinity. createFilamentResources()
-    // é invocado pelo FilamentSceneRenderer::renderLoop() na render thread.
+    // Recursos Filament da UI não são desta classe: são do UISurface, criado na
+    // render thread (D44).
 
     m_running = true;
     m_cefThread = std::thread(&CEF_Filament_UIRendererThreaded::cefThreadFunc, this, initialUrl);
@@ -75,7 +74,7 @@ bool CEF_Filament_UIRendererThreaded::start() {
 }
 
 bool CEF_Filament_UIRendererThreaded::stop() {
-    if (!m_running && !m_filamentResourcesCreated) return false;
+    if (!m_running) return false;
 
     std::cout << "[UIRendererThreaded] Stopping..." << std::endl;
 
@@ -88,38 +87,9 @@ bool CEF_Filament_UIRendererThreaded::stop() {
         }
     }
 
-    // Parte GPU: independe de start() — os recursos são criados pela render thread
-    // no setup do renderLoop, mesmo que a UI nunca tenha iniciado o CEF.
-    // stop() é chamado no cleanup do renderLoop, portanto na thread certa.
-    destroyFilamentResources();
-
     std::cout << "[UIRendererThreaded] Stopped" << std::endl;
 
     return true;
-}
-
-void CEF_Filament_UIRendererThreaded::destroyFilamentResources() {
-    if (!m_filamentResourcesCreated || !m_engine) return;
-
-    if (!m_quadEntity.isNull()) {
-        m_engine->destroy(m_quadEntity);
-        m_quadEntity = utils::Entity();
-    }
-    if (m_vertexBuffer) { m_engine->destroy(m_vertexBuffer); m_vertexBuffer = nullptr; }
-    if (m_indexBuffer) { m_engine->destroy(m_indexBuffer); m_indexBuffer = nullptr; }
-    if (m_materialInstance) { m_engine->destroy(m_materialInstance); m_materialInstance = nullptr; }
-    if (m_material) { m_engine->destroy(m_material); m_material = nullptr; }
-    if (m_texture) { m_engine->destroy(m_texture); m_texture = nullptr; }
-    if (m_view) { m_engine->destroy(m_view); m_view = nullptr; }
-    if (m_scene) { m_engine->destroy(m_scene); m_scene = nullptr; }
-    if (m_camera) {
-        m_engine->destroyCameraComponent(m_cameraEntity);
-        utils::EntityManager::get().destroy(m_cameraEntity);
-        m_camera = nullptr;
-        m_cameraEntity = utils::Entity();
-    }
-
-    m_filamentResourcesCreated = false;
 }
 
 void CEF_Filament_UIRendererThreaded::cefThreadFunc(const std::string& initialUrl) {
@@ -353,36 +323,6 @@ void CEF_Filament_UIRendererThreaded::OnPaint(CefRefPtr<CefBrowser> browser,
     m_needsTextureUpdate = true;
 }
 
-// ========== OTIMIZACAO 2: updateTexture sem malloc ==========
-void CEF_Filament_UIRendererThreaded::update() {
-    if (!m_needsTextureUpdate || !m_texture) return;
-
-    // Copiar do read buffer para upload buffer (lock minimo)
-    {
-        std::lock_guard<std::mutex> lock(m_swapMutex);
-        size_t readIdx = m_readBufferIndex.load();
-        memcpy(m_uploadBuffer.data(), m_pixelBuffers[readIdx].data(), m_uploadBuffer.size());
-    }
-
-    m_needsTextureUpdate = false;
-
-    // Upload para GPU usando buffer pre-alocado
-    // Nota: Filament faz copia interna, entao podemos reusar m_uploadBuffer
-    filament::Texture::PixelBufferDescriptor pbd(
-        m_uploadBuffer.data(),
-        m_uploadBuffer.size(),
-        filament::Texture::Format::RGBA,
-        filament::Texture::Type::UBYTE);
-
-    m_texture->setImage(*m_engine, 0, std::move(pbd));
-}
-
-void CEF_Filament_UIRendererThreaded::render(filament::Renderer* renderer) {
-    if (m_view) {
-        renderer->render(m_view);
-    }
-}
-
 void CEF_Filament_UIRendererThreaded::loadUrl(const std::string& url) {
     if (m_browser) {
         m_browser->GetMainFrame()->LoadURL(url);
@@ -427,24 +367,7 @@ void CEF_Filament_UIRendererThreaded::resize(uint32_t width, uint32_t height) {
         m_uploadBuffer.resize(bufferSize);
     }
 
-    if (m_texture) {
-        m_engine->destroy(m_texture);
-    }
-
-    m_texture = filament::Texture::Builder()
-        .width(width).height(height).levels(1)
-        .format(filament::Texture::InternalFormat::RGBA8)
-        .sampler(filament::Texture::Sampler::SAMPLER_2D)
-        .build(*m_engine);
-
-    filament::TextureSampler sampler(
-        filament::TextureSampler::MinFilter::LINEAR,
-        filament::TextureSampler::MagFilter::LINEAR);
-    m_materialInstance->setParameter("texture", m_texture, sampler);
-
-    if (m_view) {
-        m_view->setViewport(filament::Viewport(0, 0, width, height));
-    }
+    // [D44] Textura e viewport da UI são do UISurface (renderer).
 
     if (m_browser) {
         m_browser->GetHost()->WasResized();
@@ -453,64 +376,6 @@ void CEF_Filament_UIRendererThreaded::resize(uint32_t width, uint32_t height) {
 
 void CEF_Filament_UIRendererThreaded::GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect) {
     rect = CefRect(0, 0, m_width, m_height);
-}
-
-void CEF_Filament_UIRendererThreaded::createFilamentResources() {
-    if (m_filamentResourcesCreated) return;
-
-    createMaterial();
-    createQuad();
-
-    //TODO: PODERIA SER USADA A MESMA VIEW QUE JÁ É USADA PARA O RESTO E ASSIM NÃO PRECISANDO CHAMAR MAIS UM RENDER?
-    m_scene = m_engine->createScene();
-    m_view = m_engine->createView();
-
-    utils::EntityManager& em = utils::EntityManager::get();
-    m_cameraEntity = em.create();
-    m_camera = m_engine->createCamera(m_cameraEntity);
-
-    m_camera->setProjection(filament::Camera::Projection::ORTHO,
-        0, 1, 0, 1, -1, 1);
-
-    m_view->setCamera(m_camera);
-    m_view->setScene(m_scene);
-    m_view->setViewport(filament::Viewport(0, 0, m_width, m_height));
-    m_view->setPostProcessingEnabled(false);
-    m_view->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
-
-    m_scene->addEntity(m_quadEntity);
-
-    m_filamentResourcesCreated = true;
-}
-
-void CEF_Filament_UIRendererThreaded::createMaterial() {
-    std::string matPath = "D:/Workspace/LiteEngine/core/resources/filament/materials/ui_overlay.filamat";
-    std::ifstream file(matPath, std::ios::binary);
-
-    if (!file.is_open()) {
-        std::cerr << "[UIRendererThreaded] Material not found: " << matPath << std::endl;
-        return;
-    }
-
-    std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), {});
-    file.close();
-
-    m_material = filament::Material::Builder()
-        .package(data.data(), data.size())
-        .build(*m_engine);
-
-    m_materialInstance = m_material->createInstance();
-
-    m_texture = filament::Texture::Builder()
-        .width(m_width).height(m_height).levels(1)
-        .format(filament::Texture::InternalFormat::RGBA8)
-        .sampler(filament::Texture::Sampler::SAMPLER_2D)
-        .build(*m_engine);
-
-    filament::TextureSampler sampler(
-        filament::TextureSampler::MinFilter::LINEAR,
-        filament::TextureSampler::MagFilter::LINEAR);
-    m_materialInstance->setParameter("texture", m_texture, sampler);
 }
 
 void CEF_Filament_UIRendererThreaded::processModifiers(int32_t modifier, lite::InputEvent event,  std::initializer_list<INPUT_KEYS> keys)
@@ -540,56 +405,6 @@ void CEF_Filament_UIRendererThreaded::processModifiers(int32_t modifier, lite::I
     }
     // NONE = tecla ausente neste frame, manter estado anterior
     
-}
-
-void CEF_Filament_UIRendererThreaded::createQuad() {
-    struct Vertex {
-        filament::math::float3 position;
-        filament::math::float2 uv;
-    };
-
-    static const Vertex vertices[] = {
-        {{0, 0, 0}, {0, 0}},
-        {{1, 0, 0}, {1, 0}},
-        {{1, 1, 0}, {1, 1}},
-        {{0, 1, 0}, {0, 1}},
-    };
-
-    static const uint16_t indices[] = { 0, 1, 2, 0, 2, 3 };
-
-    m_vertexBuffer = filament::VertexBuffer::Builder()
-        .vertexCount(4)
-        .bufferCount(1)
-        .attribute(filament::VertexAttribute::POSITION, 0,
-                   filament::VertexBuffer::AttributeType::FLOAT3, 0, sizeof(Vertex))
-        .attribute(filament::VertexAttribute::UV0, 0,
-                   filament::VertexBuffer::AttributeType::FLOAT2,
-                   offsetof(Vertex, uv), sizeof(Vertex))
-        .build(*m_engine);
-
-    m_vertexBuffer->setBufferAt(*m_engine, 0,
-        filament::VertexBuffer::BufferDescriptor(vertices, sizeof(vertices)));
-
-    m_indexBuffer = filament::IndexBuffer::Builder()
-        .indexCount(6)
-        .bufferType(filament::IndexBuffer::IndexType::USHORT)
-        .build(*m_engine);
-
-    m_indexBuffer->setBuffer(*m_engine,
-        filament::IndexBuffer::BufferDescriptor(indices, sizeof(indices)));
-
-    utils::EntityManager& em = utils::EntityManager::get();
-    m_quadEntity = em.create();
-
-    filament::RenderableManager::Builder(1)
-        .boundingBox({{0, 0, 0}, {1, 1, 0.1f}})
-        .material(0, m_materialInstance)
-        .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
-                  m_vertexBuffer, m_indexBuffer, 0, 6)
-        .culling(false)
-        .receiveShadows(false)
-        .castShadows(false)
-        .build(*m_engine, m_quadEntity);
 }
 
 void CEF_Filament_UIRendererThreaded::sendInputEvent(const InputEvent& event) {

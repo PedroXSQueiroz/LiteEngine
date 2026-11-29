@@ -4,6 +4,7 @@
 #include <filament/data/assets/FilamentAsset3dInstance.h>
 #include <filament/data/assets/FilamentCameraAsset3dInstance.h>
 #include <filament/scene/FilamentOverlayScene.h>
+#include <filament/scene/config/ViewportConfig.h>
 #include <core/concepts/EngineConcepts.h>
 
 #include <filament/Engine.h>
@@ -15,64 +16,26 @@
 
 namespace lite {
 
-// Implementação Filament do GizmoSystem: possui a cena de overlay do gizmo
-// (filament::Scene + View próprias) e a desenha num render pass extra, dentro
-// do frame já aberto pela cena principal.
-//
-// Uso (configuração 100% main thread — nada de GPU acontece aqui; a criação é
-// preguiçosa no primeiro hook, que roda na render thread):
-//   GizmoParts parts;  // 9 modelos importados pela main
-//   gizmo = make_unique<FilamentGizmoSystem>(engine, std::move(parts));
-//   gizmo->attachTo(liteScene);
-//   gizmo->setCamera(sceneRenderer.getCurrentCamera());
-//   liteScene->addSystem(gizmo.get());   // antes de SceneRenderer::start()
-//
-// THREADING: o destrutor destrói recursos GPU (view, scene, factory da cena de
-// overlay) — destruir via postCommand (render thread), removendo antes o system
-// da cena no mesmo comando, como já é feito com o FilamentWireframeSystem.
+// Implementação Filament do GizmoSystem, system da SceneThread (DV-30): o
+// create do gizmo inteiro na cena de overlay (DV-34), que é comando ao
+// renderer (o transform do backend é daqui), e o tamanho da view, lido da
+// cópia do ViewportConfig. O desenho é do overlay genérico do renderer.
 class FilamentGizmoSystem
     : public GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform> {
 public:
-    FilamentGizmoSystem(filament::Engine* engine, GizmoParts parts, int viewHeight, int viewWidth);
-    ~FilamentGizmoSystem() override;
+    explicit FilamentGizmoSystem(GizmoParts parts);
+    ~FilamentGizmoSystem() override = default;
 
-    // Cena principal: de onde vêm o filament::Renderer (o pass do overlay entra
-    // no frame dela) e o viewport de referência.
-    void attachTo(::FilamentScene* liteScene) { m_liteScene = liteScene; }
-
-    // setCamera é herdado da base (câmera agnóstica). A view do overlay usa a
-    // MESMA câmera da cena 3D, então não há nada a sincronizar por frame.
-
-    // Cena de overlay (dona das peças). Null até o primeiro frame.
-    FilamentOverlayScene* getOverlayScene() { return m_gizmoScene.get(); }
-
-    filament::View* getView() { return m_view; }
+    // [§3.10, D70] A CÓPIA do ViewportConfig (o tamanho da view, para o raio).
+    // Buscada na tarefa de setup da SceneThread (Fase 5, item 5) e emprestada.
+    void setViewportConfig(ViewportConfig* viewport) { m_viewportConfig = viewport; }
 
 protected:
-    // --- Contrato do GizmoSystem: tudo executa na render thread ---
-    bool initializeOverlay() override;
-    std::unique_ptr<MeshAsset3dInstance<FilamentAsset3dTransform>> createRoot() override;
-    int  createPart(const Asset3dData& data,
-                    const std::vector<std::unique_ptr<MaterialData>>& materials) override;
-    void updateOverlay(float deltaTime) override;
-    void renderOverlay() override;
-    void attachPartToRoot(int partId) override;
+    int createPart(const Asset3dData& data, const std::vector<std::unique_ptr<MaterialData>>& materials) override;
+    glm::vec2 viewportSize() const override;
 
 private:
-    filament::Engine* m_engine;
-
-    // Dependências injetadas pela main antes do start (a câmera é herdada da
-    // base, em tipo agnóstico — ver GizmoSystem::m_camera)
-    ::FilamentScene* m_liteScene = nullptr;
-
-    // Recursos do overlay (criados no primeiro hook, na render thread)
-    filament::Scene* m_filamentScene = nullptr;
-    filament::View* m_view = nullptr;
-    std::unique_ptr<FilamentOverlayScene> m_gizmoScene;
-
-    // Entity do root (o nó em si é possuído pela base, via createRoot).
-    // Guardada aqui porque o parentesco e a destruição são trabalho do renderer.
-    utils::Entity m_rootEntity;
+    ViewportConfig* m_viewportConfig = nullptr;
 };
 
 } // namespace lite

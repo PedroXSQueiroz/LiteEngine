@@ -27,6 +27,17 @@ public:
 
     };
 
+    // Raiz criada pelo create: registra com o id pré-alocado [D51, DV-06].
+    FilamentAsset3dInstance(
+            EngineThread* ownerThread
+        ,   int id
+        ,   utils::Entity entity
+        ,   FilamentAsset3dTransform transform)
+        :   Asset3dInstance(ownerThread, id, std::make_unique<FilamentAsset3dTransform>(transform))
+        ,   m_entity(entity){
+
+    };
+
     ~FilamentAsset3dInstance() override = default;
 
     void setVisible(bool visible) override;
@@ -35,8 +46,9 @@ public:
     // TransientTransform, e os descendentes, ligados pelo setParent (DV-15).
     std::unique_ptr<EngineThreadBounded> copy() const override;
 
-    // [D37] Aplica na dona o nome, o local e o visível da cópia, comparando
-    // antes. Não aplica os filhos: cada nó alterado recebe o próprio commit.
+    // [D37] Aplica na dona o pai (DV-31), o nome, o local e o visível da
+    // cópia, comparando antes. Não aplica os filhos: cada nó alterado recebe o
+    // próprio commit.
     void applyChanges(const EngineThreadBounded& src, const FlushAccess&) override;
 
     // Entity for this node (used for transform hierarchy)
@@ -50,10 +62,6 @@ public:
     // Shared textures (referenced from cache, not owned)
     std::vector<filament::Texture*> textures;
 
-    void markAsDeleted() { this->m_isDeleted = true; }
-
-    bool isDeleted() { return this->m_isDeleted; }
-
 protected:
     // Cópia: a entidade é só um número, nunca usada para chamar a Filament
     // (R19). Materiais e texturas não vão para a cópia.
@@ -62,8 +70,6 @@ protected:
 private:
     
     utils::Entity m_entity;
-
-    bool m_isDeleted { false };
 };
 
 } // namespace lite

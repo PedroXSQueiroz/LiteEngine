@@ -19,9 +19,7 @@ namespace lite {
 FilamentSceneRenderer::FilamentSceneRenderer(View* view, int width, int height)
     : SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>(view, width, height)
 {
-    // THREADING: última instrução do construtor — o objeto já está completo,
-    // então a render thread pode despachar as fases virtuais com segurança.
-    launchRenderThread();
+    // Quem lança a thread é a main (launch(), §3.3).
 }
 
 FilamentSceneRenderer::~FilamentSceneRenderer() {
@@ -30,39 +28,37 @@ FilamentSceneRenderer::~FilamentSceneRenderer() {
     stop();
 }
 
-void FilamentSceneRenderer::setIBL(const std::string& path, float intensity) {
-    postCommand([this, path, intensity]() {
-        m_ibl = std::make_unique<FilamentIBL>(m_engine, m_scene->getFilamentScene());
-        if (!m_ibl->load(path)) {
-            std::cerr << "Warning: IBL failed to load from " << path << std::endl;
-            m_ibl.reset();
-        } else {
-            m_scene->getFilamentScene()->getIndirectLight()->setIntensity(intensity);
-        }
-    });
+// [D38] As configs substituem o setIBL, o addDirectionalLight e o resize: o
+// applyChanges de cada uma reproduz o que eles faziam. A criação já aplica os
+// valores iniciais. Chamado pela tarefa de setup, na render thread (D49).
+IblConfig* FilamentSceneRenderer::createIblConfig(const std::string& path, float intensity) {
+    m_iblConfig = std::make_unique<IblConfig>(this, m_engine, m_scene->getFilamentScene(), path, intensity);
+    return m_iblConfig.get();
 }
 
-void FilamentSceneRenderer::addDirectionalLight(const glm::vec3& color, float intensity,
-                                                const glm::vec3& direction, bool castShadows) {
-    postCommand([this, color, intensity, direction, castShadows]() {
-        m_lightEntity = utils::EntityManager::get().create();
-        filament::LightManager::Builder(filament::LightManager::Type::SUN)
-            .color({color.r, color.g, color.b})
-            .intensity(intensity)
-            .direction({direction.x, direction.y, direction.z})
-            .castShadows(castShadows)
-            .build(*m_engine, m_lightEntity);
-        m_scene->getFilamentScene()->addEntity(m_lightEntity);
-    });
+DirectionalLightConfig* FilamentSceneRenderer::createDirectionalLightConfig(const glm::vec3& color, float intensity,
+                                                                            const glm::vec3& direction, bool castShadows) {
+    m_directionalLightConfig = std::make_unique<DirectionalLightConfig>(
+        this, m_engine, m_scene->getFilamentScene(), color, intensity, direction, castShadows);
+    return m_directionalLightConfig.get();
 }
 
-void FilamentSceneRenderer::resize(int width, int height) {
-    postCommand([this, width, height]() {
-        m_width = width;
-        m_height = height;
-        m_scene->getFilamentView()->setViewport({0, 0, (uint32_t)width, (uint32_t)height});
-        m_camera->setProjection(45.0f, float(width) / float(height), 0.1f, 2000.0f);
-    });
+ViewportConfig* FilamentSceneRenderer::createViewportConfig(int width, int height) {
+    m_viewportConfig = std::make_unique<ViewportConfig>(
+        this, m_scene->getFilamentView(), m_camera.get(), width, height);
+    return m_viewportConfig.get();
+}
+
+// [D46] Os ids destacados, que o wireframe desenha.
+HighlightSet* FilamentSceneRenderer::createHighlightSet() {
+    m_highlightSet = std::make_unique<HighlightSet>(this);
+    return m_highlightSet.get();
+}
+
+// [D44] Textura, quad, material e view da UI.
+UISurface* FilamentSceneRenderer::createUISurface(uint32_t width, uint32_t height) {
+    m_uiSurface = std::make_unique<UISurface>(this, m_engine, width, height);
+    return m_uiSurface.get();
 }
 
 bool FilamentSceneRenderer::setup() {
@@ -103,7 +99,7 @@ bool FilamentSceneRenderer::setup() {
     // --- Scene + factory + UI ---
     filament::Scene* fScene = m_engine->createScene();
     m_scene = std::make_unique<FilamentScene>(
-        nullptr,    // [Fase 2] thread dona: o renderer só a preenche na Fase 3 (D68)
+        this,       // [D68] a thread dona da Scene é o renderer
         std::make_unique<FilamentInstanceFactory>(m_engine, fScene),
         std::make_unique<CEF_Filament_UIRendererThreaded>(m_engine, m_width, m_height),
         m_engine->createRenderer(),
@@ -112,13 +108,11 @@ bool FilamentSceneRenderer::setup() {
         m_swapChain
     );
 
-    // --- UI: recursos GPU criados aqui, na thread do Engine (thread affinity) ---
-    // Antes do set_value(): garante que existem quando waitReady() retornar na main.
-    m_scene->getCurrentUI()->createFilamentResources();
+    // --- UI: os recursos GPU são do UISurface, criado pela tarefa de setup [D44] ---
 
     // --- Camera ---
-    // [Fase 2] Thread dona nula até a Fase 3, quando o renderer vira a SceneRendererThread.
-    m_camera = std::make_unique<FilamentCameraAsset3dInstance>(nullptr, m_engine);
+    // [D34] A câmera é EngineThreadBounded; a thread dona é o renderer.
+    m_camera = std::make_unique<FilamentCameraAsset3dInstance>(this, m_engine);
 
     // --- View setup ---
     auto* view = m_scene->getFilamentView();
@@ -128,23 +122,126 @@ bool FilamentSceneRenderer::setup() {
     view->setViewport({0, 0, (uint32_t)m_width, (uint32_t)m_height});
     m_camera->setProjection(45.0f, float(m_width) / float(m_height), 0.1f, 2000.0f);
 
+    // --- Overlay [DV-30] ---
+    // Cena + view próprias: o que é desenhado nelas compõe POR CIMA da cena 3D,
+    // sem ser ocluído por ela, e fica fora do picking da cena principal. Veio
+    // do system de render do gizmo e virou recurso genérico do renderer.
+    m_overlayFilamentScene = m_engine->createScene();
+    m_overlayView = m_engine->createView();
+    m_overlayView->setScene(m_overlayFilamentScene);
+    // Mesma câmera da cena 3D: nada a sincronizar por frame.
+    m_overlayView->setCamera(m_camera->getFilamentCamera());
+    m_overlayView->setViewport(view->getViewport());
+    // Sem pós-processamento: tone mapping/FXAA lavariam as cores.
+    m_overlayView->setPostProcessingEnabled(false);
+    // TRANSLUCENT: não limpa a cor, mistura com o que já está no swapchain.
+    m_overlayView->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
+    m_overlayView->setShadowingEnabled(false);
+    m_overlayView->setScreenSpaceRefractionEnabled(false);
+
+    // A Scene lite do overlay: factory própria, apontada para a filament::Scene
+    // dele, então tudo o que ela instancia já nasce no overlay. [D68] A thread
+    // dona é o renderer.
+    m_overlayScene = std::make_unique<FilamentOverlayScene>(
+        this,
+        std::make_unique<FilamentInstanceFactory>(m_engine, m_overlayFilamentScene),
+        m_scene->getFilamentRenderer(),
+        m_overlayFilamentScene,
+        m_overlayView
+    );
+
     return true;
 }
 
-void FilamentSceneRenderer::renderFrame(float dt) {
-    glm::vec3 eye, target;
-    if (takePendingCamera(eye, target)) {
-        m_camera->getTransform()->setPosition(eye);
-        m_camera->lookAt(target);
+void FilamentSceneRenderer::update(float dt) {
+    // [D63, §3.8] Os 6 hooks dos systems desta thread, na ordem de sempre (antes
+    // no Scene::update), intercalados com as fases de render da Scene.
+    // onFrameBegin e onFrameEnd rodam sempre; os do meio, só se o prepareRender
+    // deu certo. A câmera pendente saiu (D34).
+    const auto& threadSystems = systems();
+
+    for (auto& system : threadSystems) system->onFrameBegin(dt);
+
+    // (update da UI) [D44] Um upload por frame, quando o frame mudou.
+    if (m_uiSurface) m_uiSurface->upload();
+
+    if (m_scene->prepareRender())
+    {
+        for (auto& system : threadSystems) system->onRenderPrepared(dt);
+
+        for (auto& system : threadSystems) system->preRenderScene(dt);
+
+        m_scene->renderScene();
+
+        for (auto& system : threadSystems) system->postRenderScene(dt);
+
+        // (overlay) [DV-30] Render pass extra dentro do frame já aberto, no
+        // lugar onde o gizmo desenhava: a view é TRANSLUCENT, então compõe por
+        // cima da cena 3D em vez de limpar a cor.
+        if (m_overlayView) m_scene->getFilamentRenderer()->render(m_overlayView);
+
+        // (renderUI) [D44] A UI por cima da cena, dentro do frame aberto.
+        if (m_uiSurface) m_uiSurface->render(m_scene->getFilamentRenderer());
+
+        for (auto& system : threadSystems) system->onSceneRendered(dt);
+
+        m_scene->finishRender();
     }
 
-    m_scene->update(dt);
+    for (auto& system : threadSystems) system->onFrameEnd(dt);
+}
+
+void FilamentSceneRenderer::finalizeDeletion(const std::vector<int>& ids) {
+    // [D25, D69] Passo 2 do flush: cada id marcado no flush anterior vai para
+    // a Scene dona (principal ou overlay), lida pela referência da
+    // D52. Ela libera a GPU da raiz e faz o erase; os filhos ela ignora (saem
+    // com a raiz), e eles podem já ter sido desregistrados.
+    using FilamentSceneBase = Scene<FilamentAsset3dInstance, FilamentAsset3dTransform,
+                                    FilamentInstanceFactory, CEF_Filament_UIRendererThreaded>;
+
+    for (int id : ids) {
+        EngineThreadBounded* object = findObject(id);
+        if (!object) continue;
+
+        const void* ownerScene = object->getOwnerScene();
+        if (!ownerScene) continue;
+
+        // A referência foi gravada como o this da Scene<...> base das duas cenas
+        // (FilamentScene e FilamentOverlayScene): volta para esse mesmo tipo.
+        auto* scene = static_cast<FilamentSceneBase*>(const_cast<void*>(ownerScene));
+        scene->finalizeDeletion(id);
+    }
 }
 
 void FilamentSceneRenderer::cleanup() {
     // Roda na render thread (thread affinity). Tolerante a setup parcial:
     // falha de engine/swapchain passa pelo mesmo caminho do shutdown normal.
-    m_ibl.reset();
+
+    // [DV-07] Os systems da thread morrem aqui, antes do que eles referenciam
+    // e antes do Engine.
+    destroySystems();
+
+    // [D38, D46, D44] Originais criados pela tarefa de setup: liberam os
+    // recursos de GPU antes do Engine.
+    m_uiSurface.reset();
+    m_highlightSet.reset();
+    m_viewportConfig.reset();
+    m_directionalLightConfig.reset();
+    m_iblConfig.reset();
+
+    // [DV-30] Overlay: a Scene lite (instâncias e factory) antes da view e da
+    // filament::Scene dele, e todos antes da câmera e do Engine.
+    m_overlayScene.reset();
+    if (m_engine) {
+        if (m_overlayView) {
+            m_engine->destroy(m_overlayView);
+            m_overlayView = nullptr;
+        }
+        if (m_overlayFilamentScene) {
+            m_engine->destroy(m_overlayFilamentScene);
+            m_overlayFilamentScene = nullptr;
+        }
+    }
 
     if (m_scene) {
         auto* filamentRenderer = m_scene->getFilamentRenderer();
@@ -158,10 +255,6 @@ void FilamentSceneRenderer::cleanup() {
 
         m_scene.reset();
         m_camera.reset();
-
-        if (!m_lightEntity.isNull()) {
-            m_engine->destroy(m_lightEntity);
-        }
 
         m_engine->destroy(filamentRenderer);
         m_engine->destroy(filamentView);

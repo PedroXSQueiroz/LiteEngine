@@ -31,20 +31,17 @@ public:
         const Asset3dData& rootNode,
         FilamentAsset3dTransform transform,
         const std::vector<std::unique_ptr<MaterialData>>& materials,
-        EngineThread* ownerThread
+        EngineThread* ownerThread,
+        int rootId
     ) override;
 
     bool destroyAsset(FilamentAsset3dInstance *instance) override;
 
-    
+
     // Cleanup all cached resources
     void cleanup();
-    
-    void flushDeletedFilament3dAssets();
 
 private:
-    
-    std::vector<lite::FilamentAsset3dInstance *> m_deleted3dInstances;
 
     void destroyFilament3dAsset(lite::FilamentAsset3dInstance *filamentInstance);
     

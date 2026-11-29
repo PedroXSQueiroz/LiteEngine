@@ -4,6 +4,9 @@
 #include <core/data/assets/Asset3dInstance.h>
 #include <core/data/assets/MeshAsset3dInstance.h>
 #include <core/data/assets/CameraAsset3dInstance.h>
+#include <core/scene/HighlightSet.h>
+#include <core/threading/EngineThread.h>
+#include <core/threading/EngineThreadCommand.h>
 #include <core/utils/MathUtils.h>
 
 #include <glm/glm.hpp>
@@ -17,6 +20,8 @@
 #include <iostream>
 #include <format>
 #include <functional>
+#include <future>
+#include <memory>
 
 namespace lite {
 
@@ -42,10 +47,12 @@ namespace lite {
 //   glm::vec3 ray    = selector->getCameraRay({mouseX, mouseY}, {width, height}, 100.0f);
 //   int id = selector->intersect(origin, ray, coneHalfAngle);  // -1 = nada atingido
 //
-// THREADING: intersect() usa Scene::find() (lock interno) e só enxerga
-// instâncias já instanciadas — seguro de qualquer thread. getBoundingBox() é
-// lazy (pode calcular/armazenar na 1ª chamada); evitar chamadas concorrentes
-// ao mesmo mesh vindas de threads diferentes.
+// THREADING [§3.9, DV-33]: system da SceneThread. O intersect() manda o
+// predicado da fase larga num FindCommand para a thread dona da Scene (ele
+// roda lá, sobre os originais) e espera as cópias; a fase fina roda aqui,
+// sobre elas. Chamar só de uma EngineThread que não seja a dona da Scene: da
+// dona, a espera trava; fora de uma EngineThread, o find não tem como ser
+// enfileirado (DV-09). A seleção guarda cópias.
 //
 // LIMITAÇÕES: retorna o PRIMEIRO mesh atingido na ordem de percurso (não o
 // mais próximo da câmera); nós filhos criados sem deepIds têm id -1.
@@ -64,6 +71,45 @@ public:
     // view do renderer); só a projeção usa o contrato CameraAsset3dInstance.
     void setCamera(CameraAsset3dInstance<TransformType>* camera) { m_camera = camera; }
 
+    // [§3.9, D46] A CÓPIA do HighlightSet: a seleção escreve nela os ids
+    // selecionados e a comita no lote do update. Buscada na tarefa de setup da
+    // SceneThread (Fase 5, item 5) e emprestada.
+    void setHighlightSet(HighlightSet* highlightSet) { m_highlightSet = highlightSet; }
+
+    // [DV-33] "Posso fazer o picking?" (Pedro: "Predicado injetado"). O
+    // configurer o monta na Fase 7 olhando o gizmo: o picking só roda se o
+    // gizmo não iniciou uma ação (§3.9, passo 3). Consultado quando o clique
+    // chegar (Fase 4).
+    void setPickingAllowed(std::function<bool()> isPickingAllowed) { m_isPickingAllowed = std::move(isPickingAllowed); }
+
+    // [D57, R8; §3.9] A seleção solta as cópias marcadas para deleção. Roda
+    // sempre, mesmo com o frame pulado.
+    void onFrameBegin(float deltaTime) override {
+        bool changed = false;
+        for (auto it = m_selectedObjects.begin(); it != m_selectedObjects.end();) {
+            if ((*it)->isDeleted()) {
+                it = m_selectedObjects.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (!changed) return;
+
+        // Solta as raízes copiadas que não possuem mais nenhum nó selecionado.
+        std::erase_if(m_selectionCopies, [this](const std::unique_ptr<EngineThreadBounded>& copy) {
+            const auto* root = dynamic_cast<const NodeType*>(copy.get());
+            if (!root) return true;
+            for (const NodeType* selected : m_selectedObjects) {
+                if (containsNode(*root, selected)) return false;
+            }
+            return true;
+        });
+
+        broadcastSelectionChange();
+        updateHighlight();
+    }
+
     glm::vec3 getCameraPosition() const {
         if (!m_camera) return glm::vec3(0.0f);
         return glm::vec3(m_camera->getWorldMatrix()[3]);
@@ -75,55 +121,13 @@ public:
     // raio; a broad phase mantém só objetos cuja esfera envolvente cai DENTRO
     // desse cone (direcional) e ao alcance do segmento. Calcule-o a partir da
     // abertura (FOV) da câmera no chamador.
-    // Retorna o id do primeiro mesh cuja geometria é atingida, ou -1.
+    // Retorna o id do mesh de menor t cuja geometria é atingida, ou -1.
+    // [§3.9, DV-33] Fase larga no find (o predicado viaja no FindCommand e
+    // roda na dona da Scene) e fase fina aqui, sobre as cópias; elas são
+    // descartadas no fim. Quem precisa delas (a seleção) usa o intersectCopies.
     int intersect(const glm::vec3& origin, const glm::vec3& ray, float coneHalfAngle) {
-        if (!m_scene) return -1;
-
-        const float rayLength = glm::length(ray);
-        if (rayLength < 1e-8f) return -1;
-        const glm::vec3 rayDir = ray / rayLength;
-
-        // Instâncias deletadas permanecem no mapa da Scene (deleção em duas
-        // fases) — filtra quando o tipo concreto expõe isDeleted().
-        //FIXME: é possível usar Asset3dInstance ao invés de auto?
-        auto roots = m_scene->find([origin, rayDir, rayLength, coneHalfAngle](auto* node) {
-            if (node == nullptr) return false;
-            if constexpr (requires { node->isDeleted(); }) {
-                if (node->isDeleted()) return false;
-            }
-
-            // Esfera envolvente (mundo) de todos os meshes descendentes. Usa o
-            // RAIO do bounding box, não o pivô — asset cujo pivô está longe mas
-            // a malha perto não é descartado.
-            glm::vec3 mn, mx;
-            bool hasGeometry = false;
-            accumulateWorldBounds(*node, mn, mx, hasGeometry);
-            if (!hasGeometry) return true; // nó sem mesh: nada a cular → mantém
-
-            const glm::vec3 center = 0.5f * (mn + mx);
-            const float radius = 0.5f * glm::length(mx - mn);
-            const glm::vec3 toCenter = center - origin;
-            const float dist = glm::length(toCenter);
-
-            // Alcance: esfera além do fim do segmento → descarta.
-            if (dist > rayLength + radius) return false;
-            // Origem dentro da esfera → mantém (ângulo indefinido).
-            if (dist <= radius) return true;
-
-            // Direcional: o ângulo do centro à direção do raio, descontado o
-            // meio-ângulo subentendido pela esfera (asin(r/dist)), tem de caber
-            // no cone.
-            const float alpha = std::acos(glm::clamp(glm::dot(toCenter / dist, rayDir), -1.0f, 1.0f));
-            const float beta = std::asin(radius / dist);
-            return (alpha - beta) <= coneHalfAngle;
-        });
-
-        // A varredura em si é a sobrecarga pública abaixo. Converte para o tipo
-        // BASE dos nós (só cópia de ponteiros): find() devolve AssetType*, mas
-        // os meshes descendem de MeshAsset3dInstance — o ancestral comum é
-        // Asset3dInstance<TransformType>.
-        std::vector<NodeType*> candidates(roots.begin(), roots.end());
-        return intersect(origin, ray, candidates);
+        CopyList candidates;
+        return intersectCopies(origin, ray, coneHalfAngle, candidates);
     }
 
     // Mesma varredura do intersect() acima, porém sobre um conjunto de roots
@@ -148,7 +152,9 @@ public:
 
     void addSelected(Asset3dInstance<TransformType>* newSelected)
     {
-        if( !m_selectedObjects.contains(newSelected) ) {
+        // [DV-33] Pelo id: cada find traz cópias novas, então o mesmo nó chega
+        // em ponteiros diferentes.
+        if( !isSelected(newSelected->getId()) ) {
             m_selectedObjects.insert(newSelected);
             broadcastSelectionChange();
         }
@@ -157,6 +163,8 @@ public:
     void clearSelected()
     {
         m_selectedObjects.clear();
+        // [§3.9, Posse] As raízes copiadas que possuíam os nós selecionados.
+        m_selectionCopies.clear();
         broadcastSelectionChange();
     }
 
@@ -303,6 +311,153 @@ protected:
     SceneType* m_scene = nullptr;
     CameraAsset3dInstance<TransformType>* m_camera = nullptr;
     std::set<Asset3dInstance<TransformType>*> m_selectedObjects = {};
+
+private:
+    // [§3.9, passos 2 a 4; DV-33] A fase larga é o predicado de sempre: viaja
+    // no FindCommand e roda na thread dona da Scene, sobre os originais. Aqui
+    // se espera o future e se faz a fase fina sobre as cópias recebidas, que
+    // ficam em `copies` (são elas que possuem o mesh atingido).
+    int intersectCopies(const glm::vec3& origin, const glm::vec3& ray, float coneHalfAngle, CopyList& copies) {
+        if (!m_scene) return -1;
+
+        const float rayLength = glm::length(ray);
+        if (rayLength < 1e-8f) return -1;
+        const glm::vec3 rayDir = ray / rayLength;
+
+        // [R14] Capturas por valor: o predicado roda depois, na outra thread.
+        //FIXME: é possível usar Asset3dInstance ao invés de auto?
+        std::future<CopyList> found = m_scene->find([origin, rayDir, rayLength, coneHalfAngle](auto* node) {
+            if (node == nullptr) return false;
+            // [R5] isDeleted() primeiro: as instâncias deletadas ficam no mapa
+            // da Scene até a segunda passada da deleção.
+            if (node->isDeleted()) return false;
+            // [DV-33] Só raízes: o find da Fase 3 percorre todos os nós da
+            // Scene, e o de antes só via as raízes (os filhos vêm na cópia
+            // profunda delas).
+            if (node->parent) return false;
+
+            // Esfera envolvente (mundo) de todos os meshes descendentes. Usa o
+            // RAIO do bounding box, não o pivô — asset cujo pivô está longe mas
+            // a malha perto não é descartado.
+            glm::vec3 mn, mx;
+            bool hasGeometry = false;
+            accumulateWorldBounds(*node, mn, mx, hasGeometry);
+            if (!hasGeometry) return true; // nó sem mesh: nada a cular → mantém
+
+            const glm::vec3 center = 0.5f * (mn + mx);
+            const float radius = 0.5f * glm::length(mx - mn);
+            const glm::vec3 toCenter = center - origin;
+            const float dist = glm::length(toCenter);
+
+            // Alcance: esfera além do fim do segmento → descarta.
+            if (dist > rayLength + radius) return false;
+            // Origem dentro da esfera → mantém (ângulo indefinido).
+            if (dist <= radius) return true;
+
+            // Direcional: o ângulo do centro à direção do raio, descontado o
+            // meio-ângulo subentendido pela esfera (asin(r/dist)), tem de caber
+            // no cone.
+            const float alpha = std::acos(glm::clamp(glm::dot(toCenter / dist, rayDir), -1.0f, 1.0f));
+            const float beta = std::asin(radius / dist);
+            return (alpha - beta) <= coneHalfAngle;
+        });
+
+        // [§3.9, passo 3] A espera fica no update, fora do flush.
+        try {
+            copies = found.get();
+        } catch (const std::future_error&) {
+            return -1;   // [D54] a dona parou: a promise foi quebrada
+        }
+
+        // A varredura em si é a sobrecarga pública acima, sobre o tipo BASE dos
+        // nós (Asset3dInstance<TransformType>, o ancestral comum dos meshes).
+        std::vector<NodeType*> candidates;
+        candidates.reserve(copies.size());
+        for (const std::unique_ptr<EngineThreadBounded>& copy : copies) {
+            if (auto* node = dynamic_cast<NodeType*>(copy.get())) candidates.push_back(node);
+        }
+        return intersect(origin, ray, candidates);
+    }
+
+    // [§3.9, passos 2 a 8; DV-33] O picking de um clique: fase larga e fina,
+    // seleção pela cópia atingida, aviso aos interessados (o callback leva a
+    // seleção ao gizmo, que se posiciona) e o HighlightSet comitado no lote.
+    // Roda na SceneThread, no update.
+    // TODO [Fase 4]: o clique chega com os binds (Pedro: "Não faça o click
+    // chegar ao selector por enquanto"). O handler registra o pedido; o
+    // onFrameBegin calcula o raio (cópia da câmera + tamanho da cópia do
+    // ViewportConfig), consulta o m_isPickingAllowed e chama este método.
+    void pick(const glm::vec3& origin, const glm::vec3& ray, float coneHalfAngle, bool additive) {
+        CopyList copies;
+        const int hitId = intersectCopies(origin, ray, coneHalfAngle, copies);
+        if (hitId < 0) return;   // nada atingido: a seleção não muda, como antes
+
+        // A cópia atingida e a raiz copiada que a possui.
+        NodeType* hit = nullptr;
+        std::unique_ptr<EngineThreadBounded> owningRoot;
+        for (std::unique_ptr<EngineThreadBounded>& copy : copies) {
+            auto* root = dynamic_cast<NodeType*>(copy.get());
+            if (!root) continue;
+            if (NodeType* found = findById(*root, hitId)) {
+                hit = found;
+                owningRoot = std::move(copy);
+                break;
+            }
+        }
+        if (!hit) return;
+
+        if (!additive) clearSelected();
+        if (isSelected(hitId)) return;   // clique aditivo num nó já selecionado: nada muda
+
+        // [R3] A seleção mantém viva a raiz copiada que possui o nó (§3.9, Posse).
+        m_selectionCopies.push_back(std::move(owningRoot));
+        addSelected(hit);
+        updateHighlight();
+    }
+
+    // [§3.9, passos 7 e 8] Os ids selecionados na cópia do HighlightSet,
+    // comitada no lote do update.
+    void updateHighlight() {
+        if (!m_highlightSet) return;
+        std::set<int> ids;
+        for (const NodeType* selected : m_selectedObjects) ids.insert(selected->getId());
+        m_highlightSet->setIds(std::move(ids));
+        ThreadRegistry::current()->queueCommit(*m_highlightSet);
+    }
+
+    bool isSelected(int id) const {
+        for (const NodeType* selected : m_selectedObjects) {
+            if (selected->getId() == id) return true;
+        }
+        return false;
+    }
+
+    // Percurso em profundidade atrás de um id, numa árvore de cópias.
+    static NodeType* findById(Node& node, int id) {
+        if (auto* instance = dynamic_cast<NodeType*>(&node); instance && instance->getId() == id) return instance;
+        for (auto& child : node.children) {
+            if (NodeType* found = findById(*child, id)) return found;
+        }
+        return nullptr;
+    }
+
+    static bool containsNode(const Node& node, const Node* target) {
+        if (&node == target) return true;
+        for (const auto& child : node.children) {
+            if (containsNode(*child, target)) return true;
+        }
+        return false;
+    }
+
+    // [§3.9, Posse; DV-33] As raízes copiadas que possuem os nós selecionados:
+    // o mesh atingido pode ser filho dentro de uma cópia profunda.
+    std::vector<std::unique_ptr<EngineThreadBounded>> m_selectionCopies;
+
+    // A cópia do HighlightSet (emprestada).
+    HighlightSet* m_highlightSet = nullptr;
+
+    // [DV-33] "Posso fazer o picking?", consultado quando o clique chegar (Fase 4).
+    std::function<bool()> m_isPickingAllowed;
 };
 
 } // namespace lite
