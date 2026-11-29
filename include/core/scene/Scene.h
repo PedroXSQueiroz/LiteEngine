@@ -48,13 +48,15 @@ namespace lite
 
         // ownerThread: thread dona, imutável depois da construção [D68]. O
         // renderer passa a si mesmo.
+        // [DV-44] A UI chega emprestada: ela é uma EngineThread (UIThread), e a
+        // dona é a main.
         Scene(
             EngineThread* ownerThread,
             std::unique_ptr<InstanceFactory> asset3dFactory,
-            std::unique_ptr<UIRenderer> uiRenderer
+            UIRenderer* uiRenderer
         )
         : m_asset3dFactory(std::move(asset3dFactory))
-        , m_uiRenderer(std::move(uiRenderer))
+        , m_uiRenderer(uiRenderer)
         , m_ownerThread(ownerThread){}
 
         // [D7, D51] Comando: pré-aloca o id no contador da thread dona e o
@@ -191,7 +193,7 @@ namespace lite
 
         UIRenderer* getCurrentUI()
         {
-            return this->m_uiRenderer.get();
+            return this->m_uiRenderer;
         }
 
     protected:
@@ -203,7 +205,7 @@ namespace lite
 
         std::unique_ptr<InstanceFactory> m_asset3dFactory;
 
-        std::unique_ptr<UIRenderer> m_uiRenderer;
+        UIRenderer* m_uiRenderer = nullptr;   // [DV-44] emprestado: a main é a dona da UI
 
         std::map<int, Asset3DReference> m_3dInstances;
 

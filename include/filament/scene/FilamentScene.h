@@ -26,7 +26,7 @@ public:
     FilamentScene(
         lite::EngineThread* ownerThread,
         std::unique_ptr<lite::FilamentInstanceFactory> instanceFactory,
-        std::unique_ptr<lite::CEF_Filament_UIRendererThreaded> uiRenderer,
+        lite::CEF_Filament_UIRendererThreaded* uiRenderer,   // [DV-44] emprestada: a main é a dona
         filament::Renderer* filamentRenderer,
         filament::Scene* filamentScene,
         filament::View* view,
@@ -34,7 +34,7 @@ public:
     ): Scene(
         ownerThread,
         std::move(instanceFactory),
-        std::move(uiRenderer)
+        uiRenderer
     ),  m_filamentRenderer(filamentRenderer)
     ,   m_filamentScene(filamentScene)
     ,   m_filamentView(view)

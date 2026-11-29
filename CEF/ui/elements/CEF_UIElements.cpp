@@ -29,6 +29,11 @@ int CEF_UIPanelElement::drawContainer(int parentId, int line, int column, int li
 
 bool CEF_UIPanelElement::isFoccused() { return false; }
 
+std::unique_ptr<EngineThreadBounded> CEF_UIPanelElement::copy() const {
+    // [DV-46] Cópia mínima, sem os filhos; o painel não tem o que aplicar.
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UIPanelElement(*this, CopyTag{}));
+}
+
 // ==================== Text ====================
 int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
     
@@ -50,14 +55,28 @@ int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, in
 }
 
 bool CEF_UITextElement::setText(std::string text) {
+    m_text = text;
+    // [DV-46, R19] Na cópia, só o dado; o applyChanges do original chama a ponte.
+    if (isCopy()) return true;
+
     json j = {{"text", text}};
     this->m_uiRenderer->executeJavaScriptThrottled(
         "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")", 30);
     return true;
 }
 
-std::string CEF_UITextElement::getText() { return ""; }
+std::string CEF_UITextElement::getText() { return m_text; }
 bool CEF_UITextElement::isFoccused() { return false; }
+
+std::unique_ptr<EngineThreadBounded> CEF_UITextElement::copy() const {
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UITextElement(*this, CopyTag{}));
+}
+
+void CEF_UITextElement::applyChanges(const EngineThreadBounded& src, const FlushAccess&) {
+    // [DV-46] O texto da cópia vai para o browser pela ponte.
+    const auto& changed = static_cast<const CEF_UITextElement&>(src);
+    if (m_text != changed.m_text) setText(changed.m_text);
+}
 
 // ==================== CheckBox ====================
 int CEF_UICheckBoxElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
@@ -83,6 +102,9 @@ bool CEF_UICheckBoxElement::isChecked() { return m_checked; }
 
 bool CEF_UICheckBoxElement::setChecked(bool check) {
     m_checked = check;
+    // [DV-46, R19] Na cópia, só o dado; o applyChanges do original chama a ponte.
+    if (isCopy()) return true;
+
     json j = {{"checked", check}};
     this->m_uiRenderer->executeJavaScript(
         "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
@@ -90,6 +112,16 @@ bool CEF_UICheckBoxElement::setChecked(bool check) {
 }
 
 bool CEF_UICheckBoxElement::isFoccused() { return false; }
+
+std::unique_ptr<EngineThreadBounded> CEF_UICheckBoxElement::copy() const {
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UICheckBoxElement(*this, CopyTag{}));
+}
+
+void CEF_UICheckBoxElement::applyChanges(const EngineThreadBounded& src, const FlushAccess&) {
+    // [DV-46] O marcado da cópia vai para o browser pela ponte.
+    const auto& changed = static_cast<const CEF_UICheckBoxElement&>(src);
+    if (m_checked != changed.m_checked) setChecked(changed.m_checked);
+}
 
 // ==================== ComboBox ====================
 int CEF_UIComboBoxInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
@@ -114,6 +146,8 @@ int CEF_UIComboBoxInputElement::draw(int parentId, int line, int column, int lin
 
 bool CEF_UIComboBoxInputElement::addOption(std::string key, std::string label) {
     m_options.push_back({key, label});
+    // [DV-46, R19] Na cópia, só o dado; o applyChanges do original chama a ponte.
+    if (isCopy()) return true;
 
     json optionsArr = json::array();
     for (const auto& opt : m_options) {
@@ -132,6 +166,9 @@ std::string CEF_UIComboBoxInputElement::getSelectedOption() {
 
 bool CEF_UIComboBoxInputElement::updateInput(std::string key) {
     m_selectedKey = key;
+    // [DV-46, R19] Na cópia, só o dado; o applyChanges do original chama a ponte.
+    if (isCopy()) return true;
+
     json j = {{"selectedOption", key}};
     this->m_uiRenderer->executeJavaScript(
         "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
@@ -139,6 +176,31 @@ bool CEF_UIComboBoxInputElement::updateInput(std::string key) {
 }
 
 bool CEF_UIComboBoxInputElement::isFoccused() { return false; }
+
+std::unique_ptr<EngineThreadBounded> CEF_UIComboBoxInputElement::copy() const {
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UIComboBoxInputElement(*this, CopyTag{}));
+}
+
+void CEF_UIComboBoxInputElement::applyChanges(const EngineThreadBounded& src, const FlushAccess&) {
+    // [DV-46] As opções e a seleção da cópia vão para o browser pela ponte.
+    const auto& changed = static_cast<const CEF_UIComboBoxInputElement&>(src);
+
+    if (m_options != changed.m_options) {
+        m_options = changed.m_options;
+
+        json optionsArr = json::array();
+        for (const auto& opt : m_options) {
+            optionsArr.push_back({{"key", opt.first}, {"label", opt.second}});
+        }
+
+        json j = {{"options", optionsArr}};
+        this->m_uiRenderer->executeJavaScript(
+            "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
+    }
+
+    // Como uma seleção feita aqui: atualiza o browser e avisa os interessados.
+    if (m_selectedKey != changed.m_selectedKey) setSelectedOption(changed.m_selectedKey);
+}
 
 // ==================== TextInput ====================
 int CEF_UITextInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
@@ -165,6 +227,9 @@ std::string CEF_UITextInputElement::getText() { return m_text; }
 
 bool CEF_UITextInputElement::updateInput(std::string text) {
     m_text = text;
+    // [DV-46, R19] Na cópia, só o dado; o applyChanges do original chama a ponte.
+    if (isCopy()) return true;
+
     json j = {{"text", text}};
     this->m_uiRenderer->executeJavaScript(
         "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
@@ -172,6 +237,17 @@ bool CEF_UITextInputElement::updateInput(std::string text) {
 }
 
 bool CEF_UITextInputElement::isFoccused() { return false; }
+
+std::unique_ptr<EngineThreadBounded> CEF_UITextInputElement::copy() const {
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UITextInputElement(*this, CopyTag{}));
+}
+
+void CEF_UITextInputElement::applyChanges(const EngineThreadBounded& src, const FlushAccess&) {
+    // [DV-46] O texto da cópia vai para o browser pela ponte e avisa os
+    // interessados, como um setText feito aqui.
+    const auto& changed = static_cast<const CEF_UITextInputElement&>(src);
+    if (m_text != changed.m_text) setText(changed.m_text);
+}
 
 // ==================== Button ====================
 int CEF_UIButtonElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
@@ -194,5 +270,20 @@ int CEF_UIButtonElement::draw(int parentId, int line, int column, int lineSpan, 
 }
 
 bool CEF_UIButtonElement::isFoccused() { return false; }
+
+std::unique_ptr<EngineThreadBounded> CEF_UIButtonElement::copy() const {
+    return std::unique_ptr<EngineThreadBounded>(new CEF_UIButtonElement(*this, CopyTag{}));
+}
+
+void CEF_UIButtonElement::applyChanges(const EngineThreadBounded& src, const FlushAccess&) {
+    // [DV-46] O rótulo da cópia vai para o browser pela ponte.
+    const auto& changed = static_cast<const CEF_UIButtonElement&>(src);
+    if (m_label == changed.m_label) return;
+
+    m_label = changed.m_label;
+    json j = {{"label", m_label}};
+    this->m_uiRenderer->executeJavaScript(
+        "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
+}
 
 } // namespace lite

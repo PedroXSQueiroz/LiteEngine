@@ -138,14 +138,16 @@ namespace lite{
                 return nullptr;
             }
 
+            // [DV-46] Os painéis possuem os filhos: cada elemento entra como
+            // unique_ptr, e os ponteiros daqui ficam emprestados.
             UIPanelElement<UIRendererType>* leftPanel = createPanel(uiRenderer);
-            root->addChildComponent(leftPanel, 0, 0);
+            root->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(leftPanel), 0, 0);
 
             UITextElement<UIRendererType>* uiText = createText(uiRenderer);
-            leftPanel->addChildComponent(uiText, 0, 0, 1, 2);
+            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(uiText), 0, 0, 1, 2);
 
             UITextInputElement<UIRendererType>* uiInput = createTextInput(uiRenderer, "Modelo");
-            leftPanel->addChildComponent(uiInput, 1, 0, 1, 2);
+            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(uiInput), 1, 0, 1, 2);
 
 
             UIButtonElement<UIRendererType>* loadModelButton = createButton(uiRenderer, "Carregar");
@@ -175,20 +177,47 @@ namespace lite{
             });
 
             UIButtonElement<UIRendererType>* saveSceneButton = createButton(uiRenderer, "Salvar");
+            // [D59; §3.14] Salvar = find das raízes + cópias profundas + DTO e
+            // serialização na UIThread (o clique chega pelo OnQuery, na TID_UI).
             saveSceneButton->registerEvent("click",  [
                 scene, 
                 sceneMapper = m_sceneMapper, 
                 serializer = m_serializer,
                 savePath = SCENE_PATH](UIRendererType*, int, std::string){
 
-                SceneDTO sceneDto = sceneMapper->toDto(scene);
+                // [R5] isDeleted() primeiro; só as raízes (os filhos vêm na cópia profunda).
+                std::future<CopyList> found = scene->find([](AssetType* node) {
+                    return !node->isDeleted() && node->parent == nullptr;
+                });
+
+                CopyList copies;
+                try {
+                    copies = found.get();   // [§3.2] a UIThread pode esperar o renderer
+                } catch (const std::future_error&) {
+                    return;   // [D54] o renderer parou: nada a salvar
+                }
+
+                std::vector<AssetType*> roots;
+                roots.reserve(copies.size());
+                for (const std::unique_ptr<EngineThreadBounded>& copy : copies) {
+                    if (auto* root = dynamic_cast<AssetType*>(copy.get())) roots.push_back(root);
+                }
+
+                SceneDTO sceneDto = sceneMapper->buildBaseSceneDto(scene);
+                std::vector<std::unique_ptr<Asset3dInstanceDTO>> instancesDto = sceneMapper->buildInstace3dDtos(roots);
+                sceneDto.instances.insert(
+                    sceneDto.instances.end(),
+                    std::make_move_iterator(instancesDto.begin()),
+                    std::make_move_iterator(instancesDto.end())
+                );
+
                 serializer->save(sceneDto, savePath);
 
             });
 
-            leftPanel->addChildComponent(loadModelButton, 2, 0);
-            leftPanel->addChildComponent(deleteModelButton, 2, 1);
-            leftPanel->addChildComponent(saveSceneButton, 3, 0);
+            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(loadModelButton), 2, 0);
+            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(deleteModelButton), 2, 1);
+            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(saveSceneButton), 3, 0);
 
             root->draw();
 

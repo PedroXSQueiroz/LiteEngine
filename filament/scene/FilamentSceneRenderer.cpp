@@ -16,8 +16,9 @@
 
 namespace lite {
 
-FilamentSceneRenderer::FilamentSceneRenderer(View* view, int width, int height)
+FilamentSceneRenderer::FilamentSceneRenderer(View* view, int width, int height, CEF_Filament_UIRendererThreaded* ui)
     : SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>(view, width, height)
+    , m_ui(ui)
 {
     // Quem lança a thread é a main (launch(), §3.3).
 }
@@ -101,7 +102,7 @@ bool FilamentSceneRenderer::setup() {
     m_scene = std::make_unique<FilamentScene>(
         this,       // [D68] a thread dona da Scene é o renderer
         std::make_unique<FilamentInstanceFactory>(m_engine, fScene),
-        std::make_unique<CEF_Filament_UIRendererThreaded>(m_engine, m_width, m_height),
+        m_ui,       // [DV-44] emprestada: a main é a dona da UI
         m_engine->createRenderer(),
         fScene,
         m_engine->createView(),

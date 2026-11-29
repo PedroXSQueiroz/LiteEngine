@@ -31,7 +31,9 @@ namespace lite {
 // thread — thread affinity do filament::Engine).
 class FilamentSceneRenderer : public SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance> {
 public:
-    FilamentSceneRenderer(View* view, int width, int height);
+    // [DV-44] A UI chega emprestada: ela é uma EngineThread (UIThread), criada
+    // pela main antes do primeiro launch (DV-02). O setup a entrega à Scene.
+    FilamentSceneRenderer(View* view, int width, int height, CEF_Filament_UIRendererThreaded* ui);
     ~FilamentSceneRenderer() override;
 
     virtual FilamentCameraAsset3dInstance* getCurrentCamera() override{
@@ -66,6 +68,9 @@ private:
     filament::Engine* m_engine{nullptr};
     filament::SwapChain* m_swapChain{nullptr};
     std::unique_ptr<FilamentCameraAsset3dInstance> m_camera;
+
+    // [DV-44] A UI, emprestada (a dona é a main).
+    CEF_Filament_UIRendererThreaded* m_ui{nullptr};
 
     // [D38, D46, D44] Originais criados pela tarefa de setup.
     std::unique_ptr<IblConfig> m_iblConfig;

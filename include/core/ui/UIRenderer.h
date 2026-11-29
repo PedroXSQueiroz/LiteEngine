@@ -16,6 +16,8 @@ namespace lite{
 
         UIRenderer() {};
 
+        // [DV-45] O start é o launch da UI (não espera o ui_ready), e o stop é
+        // a descida (D54).
         virtual bool start() = 0;
 
         virtual bool stop() = 0;

@@ -3,6 +3,7 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <memory>
 
 #include <core/concepts/UIRendererConcept.h>
 #include <core/ui/elements/UIElements.h>
@@ -21,20 +22,17 @@ namespace lite {
 
         int nextElementId() { return m_uiRenderer->nextElementId(); }
 
+        // [DV-45] O start da UI virou o launch, que é da main (§3.3, passo 7).
+        // Aqui só se monta a raiz, já dentro da tarefa de setup do ui_ready (D65).
         UIPanelElement<URI>* start(){
 
-            if(this->m_uiRenderer->start())
+            m_root.reset(this->createRoot());
+            if(m_root)
             {
-                UIPanelElement<URI>* root = this->createRoot();
-                if(root)
-                {
-                    //TODO: DRAW SHOULD REALLY BE CALLED HERE?
-                    this->rootElementId = root->draw();
-                }
-                return root;
+                //TODO: DRAW SHOULD REALLY BE CALLED HERE?
+                this->rootElementId = m_root->draw();
             }
-
-            return nullptr;
+            return m_root.get();
         }
 
         UIElement<URI>* getElementById(int id){
@@ -57,6 +55,9 @@ namespace lite {
         URI* m_uiRenderer;
 
         int rootElementId;
+
+        // [DV-46] A raiz, possuída pelo UIInstance; os painéis possuem os filhos.
+        std::unique_ptr<UIPanelElement<URI>> m_root;
 
         std::map<int, UIElement<URI>*> elements;
     };

@@ -20,18 +20,14 @@ using json = nlohmann::json;
 
 namespace lite {
 
-CEF_Filament_UIRendererThreaded::CEF_Filament_UIRendererThreaded(filament::Engine* engine, uint32_t width, uint32_t height)
-    : m_engine(engine), m_width(width), m_height(height)
+CEF_Filament_UIRendererThreaded::CEF_Filament_UIRendererThreaded(uint32_t width, uint32_t height)
+    : UIThread("ui"), m_width(width), m_height(height)
 {
-    size_t bufferSize = width * height * 4;
-
-    // Inicializar double buffers
-    for (auto& buffer : m_pixelBuffers) {
-        buffer.resize(bufferSize, 0);
+    // [D44, D45; DV-47] O pool de frames do OnPaint; os pixels se ajustam a
+    // cada pintura.
+    for (auto& frame : m_framePool) {
+        frame = std::make_shared<UISurface::Frame>();
     }
-
-    // Pre-alocar buffer de upload
-    m_uploadBuffer.resize(bufferSize);
 
     m_lastJsCallTime = std::chrono::steady_clock::now();
 }
@@ -47,29 +43,21 @@ bool CEF_Filament_UIRendererThreaded::start() {
     
     std::cout << "[UIRendererThreaded] Starting..." << std::endl;
 
-    this->cef_events.emplace("ui_ready", [&](int uiElementId){
-        this->m_uiAppReady = true;
+    // [D65; DV-45] O ui_ready dispara as tarefas de setup da UIThread, fora da bombada.
+    this->cef_events.emplace("ui_ready", [this](int /*uiElementId*/){
+        this->onUIReady();
     });
 
     // Recursos Filament da UI não são desta classe: são do UISurface, criado na
     // render thread (D44).
 
+    // [DV-45] O launch não espera: o browser nasce na primeira bombada, e as
+    // tarefas de setup rodam no ui_ready (D65).
+    m_initialUrl = initialUrl;
     m_running = true;
-    m_cefThread = std::thread(&CEF_Filament_UIRendererThreaded::cefThreadFunc, this, initialUrl);
+    m_cefThread = std::thread(&CEF_Filament_UIRendererThreaded::cefThreadFunc, this);
 
-    int attempts = 0;
-    while ((!m_cefReady || !m_uiAppReady)  && m_running && attempts < 500) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        attempts++;
-    }
-
-    if (!m_cefReady) {
-        std::cerr << "[UIRendererThreaded] CEF failed to initialize" << std::endl;
-        stop();
-        return false;
-    }
-
-    std::cout << "[UIRendererThreaded] Ready" << std::endl;
+    std::cout << "[UIRendererThreaded] Launched" << std::endl;
     return true;
 }
 
@@ -78,13 +66,14 @@ bool CEF_Filament_UIRendererThreaded::stop() {
 
     std::cout << "[UIRendererThreaded] Stopping..." << std::endl;
 
-    // Parte CEF: só se start() chegou a rodar
-    if (m_running) {
-        m_running = false;
+    // [D54; DV-45] A descida: a última bombada, na TID_UI, faz o flush final,
+    // quebra as promises e fecha o browser; a m_cefThread espera o fechamento e
+    // chama o CefShutdown.
+    requestStop();
+    m_running = false;
 
-        if (m_cefThread.joinable()) {
-            m_cefThread.join();
-        }
+    if (m_cefThread.joinable()) {
+        m_cefThread.join();
     }
 
     std::cout << "[UIRendererThreaded] Stopped" << std::endl;
@@ -92,7 +81,9 @@ bool CEF_Filament_UIRendererThreaded::stop() {
     return true;
 }
 
-void CEF_Filament_UIRendererThreaded::cefThreadFunc(const std::string& initialUrl) {
+// [§3.14; DV-45] A m_cefThread só faz o CefInitialize e o CefShutdown, que
+// precisa rodar na mesma thread do CefInitialize.
+void CEF_Filament_UIRendererThreaded::cefThreadFunc() {
     std::cout << "[CEF Thread] Starting..." << std::endl;
 
     CefMainArgs mainArgs;
@@ -108,7 +99,43 @@ void CEF_Filament_UIRendererThreaded::cefThreadFunc(const std::string& initialUr
         return;
     }
 
-    std::cout << "[CEF Thread] CEF initialized, creating browser..." << std::endl;
+    std::cout << "[CEF Thread] CEF initialized, scheduling the first pump..." << std::endl;
+
+    // [§3.3, D55] A primeira bombada, na TID_UI. Ela cria o browser
+    // (firstPump), e as seguintes se reagendam por lá.
+    CefPostTask(TID_UI, new PumpTask(this));
+
+    // Com multi_threaded_message_loop = true, aguardar sinal de parada
+    while (m_running) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    std::cout << "[CEF Thread] Stopping, waiting for the browser to close..." << std::endl;
+
+    // A última bombada fecha o browser na TID_UI; aqui só se espera o OnBeforeClose.
+    int attempts = 0;
+    while (!m_browserClosed && attempts < 50) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        attempts++;
+    }
+
+    if (!m_browserClosed) {
+        std::cerr << "[CEF Thread] Browser close timeout" << std::endl;
+    }
+
+    std::cout << "[CEF Thread] Shutting down CEF..." << std::endl;
+    CefShutdown();
+    std::cout << "[CEF Thread] Shutdown complete" << std::endl;
+}
+
+void CEF_Filament_UIRendererThreaded::schedulePump() {
+    // [§3.3, D55] A próxima bombada, na TID_UI.
+    CefPostDelayedTask(TID_UI, new PumpTask(this), PUMP_DELAY_MS);
+}
+
+void CEF_Filament_UIRendererThreaded::firstPump() {
+    // [§3.14; DV-45] O browser nasce na primeira bombada, já na TID_UI.
+    std::cout << "[CEF] First pump, creating browser..." << std::endl;
 
     CefWindowInfo windowInfo;
     windowInfo.SetAsWindowless(nullptr);
@@ -116,46 +143,27 @@ void CEF_Filament_UIRendererThreaded::cefThreadFunc(const std::string& initialUr
     CefBrowserSettings browserSettings;
     browserSettings.background_color = CefColorSetARGB(0, 0, 0, 0);
 
-    std::string url = initialUrl.empty() ? "about:blank" : initialUrl;
+    std::string url = m_initialUrl.empty() ? "about:blank" : m_initialUrl;
 
     bool created = CefBrowserHost::CreateBrowser(
         windowInfo, this, url, browserSettings, nullptr, nullptr);
 
     if (!created) {
-        std::cerr << "[CEF Thread] Browser creation request failed!" << std::endl;
-        CefShutdown();
-        m_running = false;
-        return;
+        std::cerr << "[CEF] Browser creation request failed!" << std::endl;
+        m_browserClosed = true;   // nada a fechar na descida
     }
+}
 
-    std::cout << "[CEF Thread] Browser creation requested, waiting..." << std::endl;
-
-    // Com multi_threaded_message_loop = true, aguardar sinal de parada
-    while (m_running) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-
-    std::cout << "[CEF Thread] Stopping, closing browser..." << std::endl;
-
+void CEF_Filament_UIRendererThreaded::cleanup() {
+    // [D54; DV-45] Na última bombada, na TID_UI: fecha o browser (a m_cefThread
+    // espera o OnBeforeClose para chamar o CefShutdown) e solta a cópia do
+    // UISurface.
     if (m_browser) {
         m_browser->GetHost()->CloseBrowser(true);
-
-        int attempts = 0;
-        while (!m_browserClosed && attempts < 50) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            attempts++;
-        }
-
-        if (!m_browserClosed) {
-            std::cerr << "[CEF Thread] Browser close timeout" << std::endl;
-        }
-
-        m_browser = nullptr;
+    } else {
+        m_browserClosed = true;
     }
-
-    std::cout << "[CEF Thread] Shutting down CEF..." << std::endl;
-    CefShutdown();
-    std::cout << "[CEF Thread] Shutdown complete" << std::endl;
+    m_uiSurface.reset();
 }
 
 // CefLifeSpanHandler
@@ -167,8 +175,6 @@ void CEF_Filament_UIRendererThreaded::OnAfterCreated(CefRefPtr<CefBrowser> brows
     CefMessageRouterConfig config;
     m_messageRouter = CefMessageRouterBrowserSide::Create(config);
     m_messageRouter->AddHandler(this, false);
-
-    m_cefReady = true;
 }
 
 void CEF_Filament_UIRendererThreaded::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
@@ -295,7 +301,8 @@ bool CEF_Filament_UIRendererThreaded::OnQuery(
     return true;
 }
 
-// ========== OTIMIZACAO 1 & 4: OnPaint com double buffer ==========
+// [D44, D45; DV-47] OnPaint, na TID_UI: frame do pool → cópia do UISurface →
+// commitAsync.
 void CEF_Filament_UIRendererThreaded::OnPaint(CefRefPtr<CefBrowser> browser,
                                   PaintElementType type,
                                   const RectList& dirtyRects,
@@ -305,22 +312,38 @@ void CEF_Filament_UIRendererThreaded::OnPaint(CefRefPtr<CefBrowser> browser,
         return;
     }
 
-    size_t writeIdx = m_writeBufferIndex.load();
-    auto& writeBuffer = m_pixelBuffers[writeIdx];
+    // [D65] Antes das tarefas de setup do ui_ready não há cópia: nada a comitar.
+    if (!m_uiSurface) return;
 
-    // Conversao BGRA->RGBA diretamente no write buffer (sem lock!)
-    const uint8_t* src = static_cast<const uint8_t*>(buffer);
-    convertBGRAtoRGBA(src, writeBuffer.data(), width * height);
-
-    // Swap buffers (lock minimo apenas para trocar indices)
-    {
-        std::lock_guard<std::mutex> lock(m_swapMutex);
-        size_t newWriteIdx = m_readBufferIndex.load();
-        m_readBufferIndex.store(writeIdx);
-        m_writeBufferIndex.store(newWriteIdx);
+    // Um frame livre: só o pool o referencia.
+    std::shared_ptr<UISurface::Frame> frame;
+    for (const std::shared_ptr<UISurface::Frame>& candidate : m_framePool) {
+        if (candidate.use_count() == 1) {
+            frame = candidate;
+            break;
+        }
     }
 
-    m_needsTextureUpdate = true;
+    // [DV-47] Pedro: "2, descarta e repinta". Com todos os frames presos no
+    // renderer, a pintura é descartada e o CEF pinta de novo, para a última
+    // mudança não se perder.
+    if (!frame) {
+        if (m_browser) m_browser->GetHost()->Invalidate(PET_VIEW);
+        return;
+    }
+
+    // Conversao BGRA->RGBA direto no frame.
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    frame->pixels.resize(pixelCount * 4);
+    frame->width = static_cast<uint32_t>(width);
+    frame->height = static_cast<uint32_t>(height);
+    convertBGRAtoRGBA(static_cast<const uint8_t*>(buffer), frame->pixels.data(), pixelCount);
+
+    // O comando leva uma cópia própria (D13), que segura o frame até o renderer
+    // soltá-lo. A cópia daqui o solta logo, para ele voltar livre ao pool.
+    m_uiSurface->setFrame(frame);
+    m_uiSurface->commitAsync();
+    m_uiSurface->setFrame(nullptr);
 }
 
 void CEF_Filament_UIRendererThreaded::loadUrl(const std::string& url) {
@@ -356,18 +379,8 @@ void CEF_Filament_UIRendererThreaded::resize(uint32_t width, uint32_t height) {
     m_width = width;
     m_height = height;
 
-    size_t bufferSize = width * height * 4;
-
-    // Redimensionar todos os buffers
-    {
-        std::lock_guard<std::mutex> lock(m_swapMutex);
-        for (auto& buffer : m_pixelBuffers) {
-            buffer.resize(bufferSize, 0);
-        }
-        m_uploadBuffer.resize(bufferSize);
-    }
-
-    // [D44] Textura e viewport da UI são do UISurface (renderer).
+    // [D44, D45; DV-47] Os frames do pool se ajustam no OnPaint; textura e
+    // viewport da UI são do UISurface (renderer).
 
     if (m_browser) {
         m_browser->GetHost()->WasResized();

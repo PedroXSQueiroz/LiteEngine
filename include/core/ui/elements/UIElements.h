@@ -1,22 +1,29 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 #include <string>
 
 #include <core/concepts/UIRendererConcept.h>
+#include <core/threading/EngineThreadBounded.h>
 #include <core/ui/elements/UIElementHandler.h>
 
 namespace lite{
 
+    // [DECISAO §3.14; DV-46] Objeto de runtime da UIThread, que é a dona. O
+    // applyChanges é de cada elemento (Pedro): a filha lê da cópia os dados dela
+    // e chama a ponte do backend, para o browser refletir. A base não tem o que
+    // aplicar.
     template<UIRendererConcept URT>
-    class UIElement{
+    class UIElement : public EngineThreadBounded {
 
     public:
 
         static const int EMPTY_ELEMENT_ID {-1};
 
-        UIElement(URT* uiRenderer):m_uiRenderer(uiRenderer) {};
+        // Original: a thread dona é a UIThread; o elemento se registra nela (D62).
+        UIElement(EngineThread* owner, URT* uiRenderer): EngineThreadBounded(owner), m_uiRenderer(uiRenderer) {};
 
         virtual bool isFoccused() = 0;
         virtual ~UIElement() = default;
@@ -50,7 +57,18 @@ namespace lite{
             this->m_events.emplace(name, callback);
         }
 
+        // [DV-46] Nada em comum a aplicar: cada filha sobrescreve.
+        void applyChanges(const EngineThreadBounded& /*src*/, const FlushAccess&) override {}
+
     protected:
+
+        // [DV-46] Cópia mínima: o id e o pai. Os eventos ficam no original, e a
+        // cópia não chama a ponte do backend (R19).
+        UIElement(const UIElement& original, CopyTag tag)
+            : EngineThreadBounded(original, tag)
+            , m_uiRenderer(original.m_uiRenderer)
+            , m_parentId(original.m_parentId)
+            , m_currentId(original.m_currentId) {}
 
         std::map<std::string, std::function<void(URT* renderer, int id, std::string value)>> m_events;
 
@@ -68,12 +86,12 @@ namespace lite{
         struct PanelGridCell {
         public:
             PanelGridCell(
-                    UIElement<URT>* uiElememnt
+                    std::unique_ptr<UIElement<URT>> uiElememnt
                 ,   int line
                 ,   int column
                 ,   int lineSpan = 0
                 ,   int columnSpan = 0
-            ):  m_uiElememnt(uiElememnt),
+            ):  m_uiElememnt(std::move(uiElememnt)),
                 m_line(line),
                 m_column(column),
                 m_lineSpan(lineSpan),
@@ -84,7 +102,7 @@ namespace lite{
             int getColumnSpan() { return this->m_columnSpan; }
             int getLineSpan()   { return this->m_lineSpan; }
 
-            UIElement<URT>* getElement() { return this->m_uiElememnt; }
+            UIElement<URT>* getElement() { return this->m_uiElememnt.get(); }
 
         private:
 
@@ -93,11 +111,11 @@ namespace lite{
             int m_lineSpan;
             int m_columnSpan;
 
-            UIElement<URT>* m_uiElememnt;
+            std::unique_ptr<UIElement<URT>> m_uiElememnt;   // [DV-46] o painel possui o filho
         };
 
-        UIPanelElement(URT* renderer):
-            UIElement<URT>(renderer)
+        UIPanelElement(EngineThread* owner, URT* renderer):
+            UIElement<URT>(owner, renderer)
         ,   m_childElements(std::vector<PanelGridCell>())
         {};
 
@@ -109,16 +127,18 @@ namespace lite{
             int columnSpan = 0
         ) = 0;
 
-        void addChildComponent(UIElement<URT>* element,
+        // [DV-46] O painel passa a possuir o filho; devolve o ponteiro emprestado.
+        UIElement<URT>* addChildComponent(std::unique_ptr<UIElement<URT>> element,
             int line,
             int column,
             int lineSpan = 0,
             int columnSpan = 0
         ){
+            UIElement<URT>* added = element.get();
 
             this->addChildComponent(
                 PanelGridCell(
-                    element,
+                    std::move(element),
                     line,
                     column,
                     lineSpan,
@@ -126,10 +146,11 @@ namespace lite{
                 )
             );
 
+            return added;
         }
 
         void addChildComponent(PanelGridCell cell){
-            this->m_childElements.push_back(cell);
+            this->m_childElements.push_back(std::move(cell));
         }
 
         virtual int draw(
@@ -148,7 +169,7 @@ namespace lite{
                 columnSpan
             );
 
-            for(PanelGridCell currentInnerElement : m_childElements)
+            for(PanelGridCell& currentInnerElement : m_childElements)
             {
                 if(currentInnerElement.getElement()->getId() == UIElement<URT>::EMPTY_ELEMENT_ID)
                 {
@@ -169,6 +190,10 @@ namespace lite{
 
     protected:
 
+        // [DV-46] Cópia mínima: sem os filhos, que são objetos próprios.
+        UIPanelElement(const UIPanelElement& original, CopyTag tag)
+            : UIElement<URT>(original, tag) {}
+
         std::vector<PanelGridCell> m_childElements;
     };
 
@@ -177,10 +202,14 @@ namespace lite{
 
     public:
 
-        UITextElement(URT* renderer): UIElement<URT>(renderer) {};
+        UITextElement(EngineThread* owner, URT* renderer): UIElement<URT>(owner, renderer) {};
 
         virtual std::string getText() = 0;
         virtual bool setText(std::string text) = 0;
+
+    protected:
+
+        UITextElement(const UITextElement& original, CopyTag tag) : UIElement<URT>(original, tag) {}
 
     };
 
@@ -189,12 +218,15 @@ namespace lite{
 
     public:
 
-        UICheckBoxElement(URT* uiRenderer): UIElement<URT>(uiRenderer) {};
+        UICheckBoxElement(EngineThread* owner, URT* uiRenderer): UIElement<URT>(owner, uiRenderer) {};
 
         virtual bool isChecked() = 0;
         virtual bool setChecked(bool check) = 0;
 
     protected:
+
+        // [DV-46] Os callbacks ficam no original.
+        UICheckBoxElement(const UICheckBoxElement& original, CopyTag tag) : UIElement<URT>(original, tag) {}
 
         std::vector<std::function<void(bool)>> onCheckValueChange;
 
@@ -205,7 +237,7 @@ namespace lite{
 
     public:
 
-        UIComboBoxInputElement(URT* uiRenderer): UIElement<URT>(uiRenderer) {};
+        UIComboBoxInputElement(EngineThread* owner, URT* uiRenderer): UIElement<URT>(owner, uiRenderer) {};
 
         virtual bool addOption(std::string key, std::string label) = 0;
         virtual std::string getSelectedOption() = 0;
@@ -219,6 +251,9 @@ namespace lite{
         };
 
     protected:
+
+        // [DV-46] Os callbacks ficam no original.
+        UIComboBoxInputElement(const UIComboBoxInputElement& original, CopyTag tag) : UIElement<URT>(original, tag) {}
 
         void notifyChange(){
             std::string currentSelectedOption = this->getSelectedOption();
@@ -238,7 +273,7 @@ namespace lite{
 
     public:
 
-        UITextInputElement(URT* uiRenderer, std::string label): UIElement<URT>(uiRenderer), m_label(label) {};
+        UITextInputElement(EngineThread* owner, URT* uiRenderer, std::string label): UIElement<URT>(owner, uiRenderer), m_label(label) {};
 
         virtual std::string getText() = 0;
         bool setText(std::string text){
@@ -265,6 +300,10 @@ namespace lite{
 
     protected:
 
+        // [DV-46] O rótulo vai na cópia; os callbacks ficam no original.
+        UITextInputElement(const UITextInputElement& original, CopyTag tag)
+            : UIElement<URT>(original, tag), m_label(original.m_label) {}
+
         virtual bool updateInput(std::string text) = 0;
         std::vector<std::function<void(std::string)>> onTextChange;
 
@@ -281,7 +320,7 @@ namespace lite{
 
     public:
 
-        UIButtonElement(URT* uiRenderer): UIElement<URT>(uiRenderer) {};
+        UIButtonElement(EngineThread* owner, URT* uiRenderer): UIElement<URT>(owner, uiRenderer) {};
 
         void onClick(){
             for(std::function<void(UIButtonElement*)> currentCallback : this->onClickCallbacks){
@@ -290,6 +329,11 @@ namespace lite{
         }
 
         std::vector<std::function<void(UIButtonElement*)>> onClickCallbacks;
+
+    protected:
+
+        // [DV-46] Os callbacks ficam no original.
+        UIButtonElement(const UIButtonElement& original, CopyTag tag) : UIElement<URT>(original, tag) {}
 
     };
 

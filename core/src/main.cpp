@@ -336,7 +336,12 @@ int main(int argc, char** argv){
     glm::vec2 viewDim = view->getDimensions();
     int fbW = viewDim[0], fbH = viewDim[1];
 
-    FilamentSceneRenderer sceneRenderer(view, fbW, fbH);
+    // [DV-44] A UI é uma EngineThread (UIThread): nasce antes do primeiro launch
+    // (DV-02), e a main é a dona, como das outras threads. O renderer e a Scene
+    // a recebem emprestada. Declarada antes do renderer, morre depois dele.
+    auto ui = std::make_unique<CEF_Filament_UIRendererThreaded>(fbW, fbH);
+
+    FilamentSceneRenderer sceneRenderer(view, fbW, fbH, ui.get());
     sceneRenderer.launch();   // [§3.3] quem lança a render thread é a main
     sceneRenderer.waitReady();
 

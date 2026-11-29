@@ -262,6 +262,7 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/core/src/scene/SceneThread.cpp
   ${CMAKE_SOURCE_DIR}/core/src/scene/config/ViewportConfig.cpp
   ${CMAKE_SOURCE_DIR}/core/src/view/ViewThread.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/ui/UIThread.cpp
   ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThread.cpp
   ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThreadBounded.cpp
 

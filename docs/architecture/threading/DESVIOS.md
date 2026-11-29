@@ -526,3 +526,61 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
   - Sem navegação, ninguém possui a câmera, e o selector e o gizmo ficam sem ela.
   - A ordem de destruição dos systems importa: o selector e o gizmo não podem usar a câmera emprestada no destrutor. Hoje o `destroySystems` faz `clear()` na ordem de registro (gizmo, selector, navegação), então a navegação morre por último.
   - As duas cópias do `ViewportConfig` não acompanham um resize, como acontecia com a cópia única.
+
+---
+
+## Fase 6
+
+> As perguntas foram feitas antes da implementação (2026-11-29), e o Pedro respondeu todas.
+
+### DV-44 — A UIThread agnóstica no core, implementada pela CEF; a main é a dona
+- **Lacuna:** o renderer criava o `CEF_Filament_UIRendererThreaded` no setup dele, e a `FilamentScene` o possuía. Só que uma EngineThread precisa nascer antes do primeiro launch (DV-02), então a UI tem de ser criada pela main.
+- **Resposta do Pedro (2026-11-29):** "CEF vira UIThread; main dorna. Mas o CEF_FIlament_UIRendererThreaded não ganha a base UnmanagedEngineTherad. Você criar uma base agnóstica UIThread, essa sim receberá UmanagedEngineThread e o CEF_FIlament_UIRendererThreaded heradrá/implementará essa UIThread".
+- **Feito:**
+  - **`UIThread : UnmanagedEngineThread`** (core, `include/core/ui/UIThread.h` + `core/src/ui/UIThread.cpp`):
+    - `pumpOnce()`: na primeira bombada, `bindCurrent` e `firstPump()`; em todas, `flush` → `update`; depois o backend reagenda pelo `schedulePump()`. Com a descida pedida, a última bombada faz o flush final, quebra as promises, chama o `cleanup()` e solta o `bindCurrent`, sem reagendar;
+    - `requestStop()`: para de aceitar comandos e marca a última bombada;
+    - `onUIReady()`: roda as tarefas de setup uma vez só (D65);
+    - `update` e `finalizeDeletion` vazios: a entrada chega por invoke, e os elementos não são destruídos por comando nesta refatoração.
+  - O `CEF_Filament_UIRendererThreaded` herda da `UIThread` e implementa o `schedulePump` (`CefPostDelayedTask`), o `firstPump` e o `cleanup`.
+  - A main cria a UI antes do renderer (DV-02) e é a dona. O `FilamentSceneRenderer` a recebe no construtor e a entrega à `FilamentScene`, que a guarda emprestada: o parâmetro da `Scene` e da `FilamentScene` deixou de ser `unique_ptr`.
+  - O construtor da UI perdeu o `filament::Engine`: a main a cria antes de o Engine existir, e ele já não era usado (os recursos Filament são do `UISurface`, D44).
+
+### DV-45 — O start da UI vira o launch
+- **Resposta do Pedro (2026-11-29):** "start vira o launch".
+- **Feito:**
+  - `start()`: guarda a URL e sobe a `m_cefThread`, sem esperar o ui_ready. Saíram o `m_cefReady`, o `m_uiAppReady` e a espera.
+  - A `m_cefThread` só faz o `CefInitialize`, posta a primeira bombada na `TID_UI` e, na descida, espera o `OnBeforeClose` antes do `CefShutdown` (§3.14).
+  - O browser nasce no `firstPump`, na `TID_UI`, e fecha no `cleanup`, na última bombada.
+  - `stop()`: `requestStop()`, fim do laço da `m_cefThread` e join.
+  - O ui_ready do `OnQuery` chama o `onUIReady()`, fora da bombada.
+  - O `UIInstance::start()` deixou de chamar o `start()` da UI e só monta a raiz, que é o que a tarefa de setup do ui_ready vai fazer (Fase 7).
+- **Constante de ajuste:** `PUMP_DELAY_MS = 1`, marcada `[AJUSTE NAO DECIDIDO PELO PEDRO]` (§2.8). O valor repete a espera de 1 ms das threads gerenciadas.
+
+### DV-46 — UIElement como EngineThreadBounded, com os painéis donos dos filhos
+- **Resposta do Pedro (2026-11-29):** "Cópia mínima, mas o applyChanges pode ter várias implementações diferentes. No caso do CEF_FIlament, provavelmente o applyChanges é que vai fazer a chamda para o CEF com o comando ou o valor atualizado que veio da cópia. Então, ele se mantem virtual, se existe alguma lógica que é comum a todos os applyChanges de todos os UIElements, pode por no appluChanges do pai, em cada um dos filhos implemente a leitura dos dados vinda da cópia (...) e chame a ponte para o CEF para que a atualização seja refletida no browser."
+- **Feito:**
+  - `UIElement : EngineThreadBounded`, com a thread dona no construtor. Nas classes da CEF, a dona é o próprio renderer, que é a `UIThread`, então os construtores delas não mudaram.
+  - A cópia da base leva o id e o pai; os eventos ficam no original. O `applyChanges` da base é vazio, porque não há lógica em comum.
+  - Cada elemento da CEF leva na cópia os seus dados (texto, marcado, opções e seleção, rótulo) e, no `applyChanges`, os aplica no original pela ponte JS (`updateElement`). Numa cópia, os setters só guardam o dado (R19).
+  - Os painéis possuem os filhos: o `PanelGridCell` guarda um `unique_ptr`, e o `addChildComponent(unique_ptr)` devolve o ponteiro. A raiz fica com o `UIInstance`.
+- **Notas:**
+  - O `CEF_UITextElement` passou a guardar o texto, e o `getText()` devolve esse texto (antes devolvia vazio).
+  - No combo box e no campo de texto, aplicar a seleção ou o texto avisa os interessados, como um set feito na própria UI.
+  - O `applyChanges` do botão manda o rótulo novo no `updateElement`. Não verifiquei se o frontend React atualiza o rótulo.
+
+### DV-47 — O OnPaint com o pool de frames
+- **Resposta do Pedro (2026-11-29):** "Opção 3, mas grave um memory explicando a situação e as soluções possíveis pois vou analisar melhor depois". A opção 3 é "2, descarta e repinta"; a memória é `ui-frame-pool-analysis.md`.
+- **Feito:**
+  - Pool fixo de 2 frames (`FRAME_POOL_SIZE`). O `OnPaint` pega o frame que só o pool referencia, converte BGRA→RGBA nele, o põe na cópia do `UISurface` e faz `commitAsync`.
+  - Sem frame livre, a pintura é descartada, e o CEF recebe `Invalidate(PET_VIEW)`.
+  - A cópia solta o frame logo depois do commit, porque o comando leva uma cópia própria (D13). Assim, o frame volta livre ao pool quando o renderer o soltar.
+  - `setUISurface(unique_ptr)`: a cópia é da UI e chega pela tarefa de setup do ui_ready; o find é da Fase 7. Antes dela, o `OnPaint` não comita (D65).
+  - Saíram o `m_pixelBuffers`, os índices, o `m_swapMutex`, o `m_needsTextureUpdate` e o `m_uploadBuffer` (D45). O `resize` não mexe mais em buffers.
+
+### Notas da Fase 6
+- **Salvar (D59):** o clique faz o `find` das raízes (`!isDeleted()` e sem pai), espera as cópias profundas, monta o DTO com o `buildBaseSceneDto` e o `buildInstace3dDtos` e serializa, tudo na `UIThread`. O `toDto(scene)` do mapper, que lê os originais pelo `getAll`, ficou sem uso.
+- **Carregar:** o código não mudou. Rodando no `OnQuery`, na `TID_UI`, o caller do `create` passa a ser a `UIThread`.
+- **Deletar:** continua o TODO vazio (D71).
+- **Input da UI:** o `sendInputEvent` continua com a lógica e roda na `TID_UI`, chamado pelo handler do bind bruto; a ligação é da Fase 7.
+- **Main:** cria a UI antes do renderer, e o laço antigo continua até a Fase 7. Como o `UIInstance::start()` não sobe mais o CEF, a UI não sobe até a Fase 7 (D64).
