@@ -85,6 +85,36 @@ enum class INPUT_ANALOGS : uint8_t {
     GAMEPAD_RSTICK
 };
 
+// [DECISAO D48, §3.12; DV-38] Binds.
+enum class INPUT_ACTION_TYPES : uint8_t {
+    BUTTON,
+    AXIS_1D,
+    AXIS_2D
+};
+
+// Sem gatilho, o bind dispara enquanto o valor não é zero.
+enum class INPUT_TRIGGERS : uint8_t {
+    PRESSED,
+    RELEASED
+};
+
+enum class INPUT_ACTION_PHASES : uint8_t {
+    NONE,
+    STARTED,
+    ONGOING,
+    TRIGGERED,
+    COMPLETED
+};
+
+// Modificadores em bits. O bind casa se os modificadores dele estão
+// pressionados; os outros não importam.
+enum INPUT_MODIFIERS : uint8_t {
+    MODIFIER_NONE  = 0,
+    MODIFIER_CTRL  = 1 << 0,
+    MODIFIER_SHIFT = 1 << 1,
+    MODIFIER_ALT   = 1 << 2
+};
+
 } // namespace lite
 
 // Hash specializations para usar em unordered_map

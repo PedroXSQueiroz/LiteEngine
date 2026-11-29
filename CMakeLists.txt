@@ -237,10 +237,11 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/filament/scene/FilamentSceneRenderer.cpp
   ${CMAKE_SOURCE_DIR}/filament/scene/config/IblConfig.cpp
   ${CMAKE_SOURCE_DIR}/filament/scene/config/DirectionalLightConfig.cpp
-  ${CMAKE_SOURCE_DIR}/filament/scene/config/ViewportConfig.cpp
+  ${CMAKE_SOURCE_DIR}/filament/scene/config/FilamentViewportConfig.cpp
   ${CMAKE_SOURCE_DIR}/filament/ui/UISurface.cpp
   ${CMAKE_SOURCE_DIR}/filament/utils/FilamentTransformUtils.cpp
   ${CMAKE_SOURCE_DIR}/filament/utils/FilamentUtils.cpp
+  ${CMAKE_SOURCE_DIR}/filament/view/SDL/SdlInputTranslator.cpp
 
   # UI
   ${CMAKE_SOURCE_DIR}/CEF/ui/CEF_Filament_UIRendererThreaded.cpp
@@ -253,8 +254,14 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dInstance.cpp
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dTransform.cpp
   ${CMAKE_SOURCE_DIR}/core/src/input/InputEnums.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/input/ActionState.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/input/InputAction.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/input/InputBinding.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/input/InputContext.cpp
   ${CMAKE_SOURCE_DIR}/core/src/scene/Scene.cpp
   ${CMAKE_SOURCE_DIR}/core/src/scene/SceneThread.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/scene/config/ViewportConfig.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/view/ViewThread.cpp
   ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThread.cpp
   ${CMAKE_SOURCE_DIR}/core/src/threading/EngineThreadBounded.cpp
 

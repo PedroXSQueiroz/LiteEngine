@@ -78,13 +78,31 @@ public:
 
     // [DV-33] "Posso fazer o picking?" (Pedro: "Predicado injetado"). O
     // configurer o monta na Fase 7 olhando o gizmo: o picking só roda se o
-    // gizmo não iniciou uma ação (§3.9, passo 3). Consultado quando o clique
-    // chegar (Fase 4).
+    // gizmo não iniciou uma ação (§3.9, passo 3). Consultado no onFrameBegin,
+    // com o clique registrado; sem ele, o picking é permitido (DV-39).
     void setPickingAllowed(std::function<bool()> isPickingAllowed) { m_isPickingAllowed = std::move(isPickingAllowed); }
+
+    // [§3.9, passo 2; DV-39] O handler do bind do clique (na SceneThread, no
+    // flush) só registra o pedido: o picking roda no onFrameBegin.
+    void requestPick(glm::vec2 pixel, bool additive) { m_pendingPick = PendingPick{ pixel, additive }; }
 
     // [D57, R8; §3.9] A seleção solta as cópias marcadas para deleção. Roda
     // sempre, mesmo com o frame pulado.
     void onFrameBegin(float deltaTime) override {
+        // [§3.9, passo 3; DV-39] O clique registrado. O raio sai da cópia da
+        // câmera e do tamanho do viewport, com o alcance de hoje (10000). Sem
+        // predicado, o picking é permitido (Pedro: "Roda").
+        if (m_pendingPick) {
+            const PendingPick request = *m_pendingPick;
+            m_pendingPick.reset();
+            if (m_camera && (!m_isPickingAllowed || m_isPickingAllowed())) {
+                const glm::vec3 origin = getCameraPosition();
+                const glm::vec3 ray = MathUtils::calcScreenPixelRay(m_camera, request.pixel, viewportSize(), 10000.0f);
+                const float coneHalfAngle = m_camera->getFieldOfViewInRadians() * 0.5f;
+                pick(origin, ray, coneHalfAngle, request.additive);
+            }
+        }
+
         bool changed = false;
         for (auto it = m_selectedObjects.begin(); it != m_selectedObjects.end();) {
             if ((*it)->isDeleted()) {
@@ -308,6 +326,12 @@ protected:
         return true;
     }
 
+    // [§3.9; DV-39] O tamanho do viewport, para o raio do clique. O backend o
+    // sobrescreve com a cópia do ViewportConfig, como no gizmo (Pedro: "Manter o
+    // virtual"). O padrão é 0,0 porque o gizmo instancia esta base; com tamanho
+    // nulo, o raio sai zerado e nada é atingido.
+    virtual glm::vec2 viewportSize() const { return glm::vec2(0.0f); }
+
     SceneType* m_scene = nullptr;
     CameraAsset3dInstance<TransformType>* m_camera = nullptr;
     std::set<Asset3dInstance<TransformType>*> m_selectedObjects = {};
@@ -382,11 +406,8 @@ private:
     // [§3.9, passos 2 a 8; DV-33] O picking de um clique: fase larga e fina,
     // seleção pela cópia atingida, aviso aos interessados (o callback leva a
     // seleção ao gizmo, que se posiciona) e o HighlightSet comitado no lote.
-    // Roda na SceneThread, no update.
-    // TODO [Fase 4]: o clique chega com os binds (Pedro: "Não faça o click
-    // chegar ao selector por enquanto"). O handler registra o pedido; o
-    // onFrameBegin calcula o raio (cópia da câmera + tamanho da cópia do
-    // ViewportConfig), consulta o m_isPickingAllowed e chama este método.
+    // Roda na SceneThread, no update: o onFrameBegin o chama com o clique que o
+    // requestPick registrou (DV-39).
     void pick(const glm::vec3& origin, const glm::vec3& ray, float coneHalfAngle, bool additive) {
         CopyList copies;
         const int hitId = intersectCopies(origin, ray, coneHalfAngle, copies);
@@ -456,8 +477,16 @@ private:
     // A cópia do HighlightSet (emprestada).
     HighlightSet* m_highlightSet = nullptr;
 
-    // [DV-33] "Posso fazer o picking?", consultado quando o clique chegar (Fase 4).
+    // [DV-33] "Posso fazer o picking?", consultado no onFrameBegin (DV-39).
     std::function<bool()> m_isPickingAllowed;
+
+    // [§3.9, passo 2; DV-39] O clique registrado pelo handler, à espera do
+    // onFrameBegin. Um clique novo no mesmo frame substitui o anterior.
+    struct PendingPick {
+        glm::vec2 pixel;
+        bool additive;
+    };
+    std::optional<PendingPick> m_pendingPick;
 };
 
 } // namespace lite

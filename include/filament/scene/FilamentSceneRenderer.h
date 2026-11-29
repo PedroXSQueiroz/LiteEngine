@@ -15,7 +15,7 @@
 #include <filament/lightning/FilamentIBL.h>
 #include <filament/scene/config/IblConfig.h>
 #include <filament/scene/config/DirectionalLightConfig.h>
-#include <filament/scene/config/ViewportConfig.h>
+#include <filament/scene/config/FilamentViewportConfig.h>
 #include <filament/ui/UISurface.h>
 
 namespace filament {
@@ -70,7 +70,7 @@ private:
     // [D38, D46, D44] Originais criados pela tarefa de setup.
     std::unique_ptr<IblConfig> m_iblConfig;
     std::unique_ptr<DirectionalLightConfig> m_directionalLightConfig;
-    std::unique_ptr<ViewportConfig> m_viewportConfig;
+    std::unique_ptr<FilamentViewportConfig> m_viewportConfig;   // [DV-37] a derivada da Filament
     std::unique_ptr<HighlightSet> m_highlightSet;
     std::unique_ptr<UISurface> m_uiSurface;
 

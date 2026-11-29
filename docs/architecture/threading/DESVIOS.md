@@ -393,3 +393,72 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
   - saiu o `#include <cassert>` do `Asset3dInstance.h`, que só servia ao assert do release.
 - **INDEFINIDO:** trocar o pai de uma raiz, que é da Scene. O comentário fica no `releaseFromOwner`, junto do nó sem dono conhecido (DV-31), que cai no mesmo ponto.
 - **Consequência:** a posse transferida pelo `applyChanges` (DV-31) só vale para nós que já têm pai. A `EngineThread` não menciona mais a Scene. O `const void*` da D52 continua no filtro do `find` e no `finalizeDeletion` (D69).
+
+---
+
+## Fase 4
+
+> As perguntas foram feitas antes da implementação (2026-11-29), e o Pedro respondeu todas.
+
+### DV-36 — A ViewThread no core, falando com a janela pela View
+- **Lacuna:** a ViewThread chama o SDL (`Init`, `SDL_PollEvent`, `SDL_Quit`), e o `include/core` não pode incluir SDL nem Filament.
+- **Resposta do Pedro (2026-11-29):** "No core, pela View".
+- **Feito:**
+  - **`ViewThread : ManagedEngineThread`** (`include/core/view/ViewThread.h`, `core/src/view/ViewThread.cpp`), com o nome `"view"` e a View no construtor:
+    - o `setup` chama o `Init` da View e publica o handle nativo e o tamanho antes do ready (`getNativeWindow`, `getWidth`, `getHeight`, D70);
+    - o `update` chama o `PollEvents` da View, sinaliza a saída, cuida do resize e roda os binds;
+    - o `cleanup` destrói os binds e chama o `Shutdown` da View;
+    - o `finalizeDeletion` tira dos contêineres as ações, os contextos e os bindings marcados.
+  - **Sinal de saída** (nome mecânico, §2.8): `waitForQuitRequest()`, liberado no primeiro `SDL_QUIT` ou fechamento da janela.
+  - **`setViewportOwner(EngineThread*)`:** a thread a quem o update pede a cópia do ViewportConfig.
+  - **`View` (core)** ganhou `getNativeWindow()`, `Shutdown()` e `PollEvents(InputEvent&, bool& quit, std::optional<glm::ivec2>& resized)`. O `SDLFilamentView` os implementa: o laço de `SDL_PollEvent` trata o `SDL_QUIT`, o fechamento e o `SDL_WINDOWEVENT_SIZE_CHANGED` e passa o resto ao `SdlInputTranslator`.
+  - **`SdlInputTranslator`** (`include/filament/view/SDL`, `filament/view/SDL`): o switch do laço da main e uma cópia do `sdlKeyToInputKey`. A cópia da main sai na Fase 7, com o laço antigo.
+- **Correção pedida** (resposta "Corrigir"): o `SDLFilamentView::Init()` devolve `false` quando o `SDL_Init` falha (era `-1`, que virava `true`). O warning C4305 some.
+- **Ajuste para o Shutdown:** o `m_window` do `SDLFilamentView` passou a começar em `nullptr`, porque o `cleanup` roda mesmo com o `Init` falho.
+- **Notas:**
+  - A roda do mouse continua sem tradução, como no laço da main.
+  - O resize que chega antes da cópia do ViewportConfig fica guardado e vai quando ela chegar. O find é um só: se voltar vazio ou quebrado, não há resize.
+
+### DV-37 — ViewportConfig: base no core, derivada na Filament
+- **Lacuna:** a ViewThread no core precisa achar e comitar o ViewportConfig, que era só da Filament.
+- **Resposta do Pedro (2026-11-29):** "Base no core".
+- **Feito:**
+  - **`ViewportConfig` (core,** `include/core/scene/config/ViewportConfig.h` + `core/src/scene/config/ViewportConfig.cpp`**):** o tamanho, a cópia (só dados) e o `applyChanges`, que grava o tamanho.
+  - **A classe da Filament virou `FilamentViewportConfig`** (`include/filament/scene/config/FilamentViewportConfig.h` + `.cpp`; os arquivos antigos saíram). Ela deriva do core, guarda a View e a câmera e sobrescreve o `applyChanges`: compara, grava pela base e reproduz o resize. A cópia é a do core.
+  - O renderer cria a `FilamentViewportConfig`, e o `createViewportConfig` devolve o tipo do core. O `FilamentGizmoSystem::setViewportConfig` recebe o tipo do core.
+
+### DV-38 — Binds
+- **Lacuna:** a §3.12 não dizia quem possui quem, como o bind chega à ação, o que o evento leva, como os modificadores casam nem como o evento bruto chega à UI.
+- **Respostas do Pedro (2026-11-29):**
+  - Arranjo: "Contexto possui bindings".
+  - Hold, Tap, Chord e compostos: "Nem sequer adicionado comentário 'indefinido'". Não entraram, nem como comentário no código.
+- **Feito** (`include/core/input`, `core/src/input`):
+  - enums em `InputEnums.h`: `INPUT_ACTION_TYPES` (BUTTON, AXIS_1D, AXIS_2D), `INPUT_TRIGGERS` (PRESSED, RELEASED), `INPUT_ACTION_PHASES` (NONE, STARTED, ONGOING, TRIGGERED, COMPLETED) e os bits `INPUT_MODIFIERS` (CTRL, SHIFT, ALT);
+  - `ActionState` (valor + fase), possuído pela `InputAction` (tipo + estado);
+  - `InputBinding`: tecla, eixo ou bruto; modificadores; gatilho opcional; dead zone, negar e escalar; o id da ação; o handler e a thread de destino;
+  - `InputContext`: prioridade, consumo, os bindings que possui e a tabela (entrada, modificadores) → bindings, refeita no `applyChanges` do contexto e no do binding;
+  - todos são `EngineThreadBounded` da ViewThread, que possui as ações e a pilha de contextos (`addAction` e `pushContext`, só na própria thread);
+  - eventos (nomes mecânicos, §2.8): `InputActionEvent` (valor, fase, posição do ponteiro e teclas pressionadas) e `RawInputEvent` (a entrada do frame, para a UI).
+- **O laço** (`ViewThread::processInput`):
+  1. a tradução vem da View;
+  2. o estado bruto guarda as teclas pressionadas e a posição do ponteiro, atuais e anteriores;
+  3. a pilha é percorrida da maior prioridade para a menor. Em cada contexto, o bind bruto recebe a entrada do frame (quando houve entrada), e as teclas pressionadas ou soltas no frame e o eixo `MOUSE` (delta) procuram os bindings cujos modificadores estão pressionados;
+  4. cada binding processa o valor (dead zone, negar e escalar, nesta ordem), avalia o gatilho e grava valor e fase na ação. Se disparou, a ViewThread faz o `invoke` do handler na thread de destino.
+- **Fases:**
+  - PRESSED dispara ao pressionar (TRIGGERED), fica ONGOING e termina COMPLETED;
+  - RELEASED fica STARTED e ONGOING e dispara ao soltar (TRIGGERED);
+  - sem gatilho, dispara em todo frame com valor (TRIGGERED) e termina COMPLETED.
+- **Consumo:** um contexto que consome tira dos de baixo a tecla ou o ponteiro que casou nele; o bind bruto não é consumido. Nenhum contexto consome nesta refatoração.
+- Botão e eixo 1D gravam só o x do valor.
+
+### DV-39 — O clique chega ao selector
+- **Contexto:** a DV-33 deixou o clique para os binds.
+- **Respostas do Pedro (2026-11-29):**
+  - Sem predicado definido: "Roda".
+  - Tamanho do viewport: "Manter o virtual mas grave um memory dizendo que isso pode ser melhorado" (memória `viewport-size-virtual-can-improve.md`).
+- **Feito:**
+  - `ObjectSelectorSystem::requestPick(pixel, aditivo)`: o handler do bind só registra o pedido (§3.9, passo 2). Um clique novo no mesmo frame substitui o anterior.
+  - O `onFrameBegin` faz o picking: a origem é a posição da cópia da câmera; o raio sai do `calcScreenPixelRay`, com o tamanho do `viewportSize()` e o alcance 10000; o cone é o FOV × 0,5; depois vem o `pick`. Sem predicado, o picking roda.
+  - `viewportSize()` virtual na base, com padrão 0,0, porque o gizmo instancia a base. O `FilamentObjectSelectorSystem` o sobrescreve com a cópia do ViewportConfig (`setViewportConfig`, tipo do core).
+- **Fica para as fases do plano:** o bind do clique e o handler que chama o `requestPick` (configurer, Fase 7); os finds das cópias da câmera e do ViewportConfig (Fase 5, item 5).
+- **Compilador:** o `pick` e o `findById` da DV-33 passaram a ser checados pelo build. O `onFrameBegin` os chama, e ele é virtual, instanciado com o `FilamentObjectSelectorSystem` que o configurer cria. O `createGizmo` (DV-30) continua sem chamador.

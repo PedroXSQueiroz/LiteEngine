@@ -44,7 +44,7 @@ DirectionalLightConfig* FilamentSceneRenderer::createDirectionalLightConfig(cons
 }
 
 ViewportConfig* FilamentSceneRenderer::createViewportConfig(int width, int height) {
-    m_viewportConfig = std::make_unique<ViewportConfig>(
+    m_viewportConfig = std::make_unique<FilamentViewportConfig>(
         this, m_scene->getFilamentView(), m_camera.get(), width, height);
     return m_viewportConfig.get();
 }
