@@ -30,18 +30,17 @@ namespace lite{
         FilamentAsset3dTransform,
         FilamentAsset3dInstance,
         FilamentMeshAsset3dInstance,
-        FilamentCameraAsset3dInstance,
         FilamentInstanceFactory,
         CEF_Filament_UIRendererThreaded
     >
     {
     public:
-        
+
+        // [DV-52] Sem o width/height: o tamanho da janela só existe depois do
+        // view.waitReady(), e as tarefas de setup o leem da ViewThread (D70).
         FilamentEditorSceneConfigurer(
                 Asset3dImporter* importer
             ,   FilamentSceneRenderer* renderer
-            ,   int width
-            ,   int height
             ,   UIInstance<CEF_Filament_UIRendererThreaded>* uiInstance
             ,   SceneSerializer* serializer
             ,   SceneDTOMapper<
@@ -52,8 +51,6 @@ namespace lite{
                 >* sceneMapper
             ):
         EditorSceneConfigurer(importer, renderer, serializer, sceneMapper),
-        m_width(width),
-        m_height(height),
         m_uiInstance(uiInstance)
         {};
 
@@ -117,6 +114,70 @@ namespace lite{
             }
         }
 
+    protected:
+        //--------------------------------------------------------------------------------------------------------
+        //SETUP TASKS [§3.3; DV-52]
+        //--------------------------------------------------------------------------------------------------------
+        // Render thread, depois do load da cena. As configs repetem os valores do
+        // setIBL e do addDirectionalLight de antes (D38), e o tamanho é o que a
+        // ViewThread publicou (D70). O wireframe criado no configure ganha o que
+        // só existe agora (Pedro: "Criar antes, completar depois", DV-49).
+        virtual void setupRenderThread(ViewThread* viewThread, WireframeSystem<FilamentMeshAsset3dInstance>* wireframe) override {
+            auto* renderer = static_cast<FilamentSceneRenderer*>(m_renderer);
+            FilamentScene* scene = renderer->getScene();
+            const int width = viewThread->getWidth();
+            const int height = viewThread->getHeight();
+
+            renderer->createIblConfig("D:/Workspace/LiteEngine/3rd_party/filament/out/samples/assets/ibl/lightroom_14b", 30000.0f);
+            renderer->createDirectionalLightConfig({1.0f, 1.0f, 0.95f}, 100000.0f, {0.6f, -1.0f, -0.8f}, false);
+            renderer->createViewportConfig(width, height);
+            HighlightSet* highlightSet = renderer->createHighlightSet();
+            renderer->createUISurface(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+
+            if (auto* filamentWireframe = dynamic_cast<FilamentWireframeSystem*>(wireframe)) {
+                filamentWireframe->setEngine(FilamentUtils::getEngine());
+                filamentWireframe->setFilamentScene(scene->getFilamentScene());
+                filamentWireframe->initialize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+                filamentWireframe->attachTo(scene);
+                filamentWireframe->setHighlightSet(highlightSet);   // [D46] o original
+            }
+        }
+
+        // SceneThread: as cópias e o gizmo, pelo setupSceneThreadCopies (Fase 5).
+        virtual void setupSceneThread(
+                ObjectSelectorSystem<FilamentScene, FilamentAsset3dTransform>* selector
+            ,   GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>* gizmo
+            ,   EditorNavigationSystem<FilamentAsset3dTransform>* navigation) override {
+            setupSceneThreadCopies(
+                dynamic_cast<FilamentObjectSelectorSystem*>(selector),
+                dynamic_cast<FilamentGizmoSystem*>(gizmo),
+                navigation
+            );
+        }
+
+        // UIThread, no ui_ready (TID_UI): a cópia do UISurface, onde o OnPaint
+        // põe os frames (DV-47). Antes dela, o OnPaint não comita (D65).
+        virtual void setupUIThread() override {
+            FindCommand command;   // [§3.7] fora de uma Scene: find sem filtro, direto na dona
+            command.match = [](EngineThreadBounded* object) {
+                return !object->isDeleted() && dynamic_cast<UISurface*>(object) != nullptr;   // [R5] isDeleted() primeiro
+            };
+            command.promise = std::make_shared<std::promise<CopyList>>();
+            std::future<CopyList> found = command.promise->get_future();
+            m_renderer->enqueue(std::move(command));
+            try {
+                CopyList copies = found.get();   // [§3.2] a UIThread pode esperar o renderer
+                for (std::unique_ptr<EngineThreadBounded>& copy : copies) {
+                    if (std::unique_ptr<UISurface> surface = takeCopyAs<UISurface>(std::move(copy))) {
+                        getUIRenderer()->setUISurface(std::move(surface));
+                        break;
+                    }
+                }
+            } catch (const std::future_error&) {
+                // [D54] O renderer parou: a promise foi quebrada, e o OnPaint fica sem onde comitar.
+            }
+        }
+
     private:
         // [DV-43] A cópia chega do find como EngineThreadBounded; a posse passa
         // para o tipo do system que a guarda. Nula se o tipo não bate.
@@ -132,7 +193,7 @@ namespace lite{
         //--------------------------------------------------------------------------------------------------------
         //SYSTEMS
         //--------------------------------------------------------------------------------------------------------
-        virtual std::unique_ptr<GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>> getGizmoSystem(FilamentScene* scene) override {
+        virtual std::unique_ptr<GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform>> getGizmoSystem() override {
             // [DV-30] As peças voltaram para a lógica do gizmo, que as cria por
             // comando no createGizmo (tarefa de setup da SceneThread).
             GizmoParts gizmo = lite::gizmo::buildGizmoParts(
@@ -163,27 +224,21 @@ namespace lite{
             // [DV-42] A câmera e o ViewportConfig do gizmo são as CÓPIAS que o
             // setupSceneThreadCopies (tarefa de setup da SceneThread) entrega; ele
             // também chama o createGizmo. O original do renderer não pode ser lido
-            // de lá (R1). TODO [Fase 7]: registrar a tarefa.
-            // gizmoSystem->setCamera(
-            //     m_renderer->getCurrentCamera());
-            // TODO [Fase 7]: o attachTo saiu da lógica (a cena principal é do render, D66).
-            // gizmoSystem->attachTo(scene);
-            
+            // de lá (R1). O attachTo saiu da lógica (a cena principal é do render, D66).
+
             return gizmoSystem;
         };
     
-        virtual std::unique_ptr<WireframeSystem<FilamentMeshAsset3dInstance>> getWireframeSystem(FilamentScene* scene) override {
+        virtual std::unique_ptr<WireframeSystem<FilamentMeshAsset3dInstance>> getWireframeSystem() override {
+            // [DV-49] Criado sem o Engine e sem a cena, que só existem depois do
+            // setup do renderer: o setupRenderThread os entrega, junto com o
+            // tamanho (initialize), a Scene (attachTo) e o HighlightSet.
             std::unique_ptr<FilamentWireframeSystem> wireframeSystem =
-                std::make_unique<FilamentWireframeSystem>(
-                    FilamentUtils::getEngine(),
-                    scene->getFilamentScene()
-                );
+                std::make_unique<FilamentWireframeSystem>(nullptr, nullptr);
 
-            wireframeSystem->initialize(m_width, m_height);
             wireframeSystem->setMaterialPath("D:/Workspace/LiteEngine/core/resources/filament/editor/materials/wireframe.filamat");
             wireframeSystem->setWireframeColor(glm::vec4(1.0f, 1.0f, 1.0f, 0.6f));
-            wireframeSystem->attachTo(scene);
-            
+
             return wireframeSystem;
         };
 
@@ -191,8 +246,8 @@ namespace lite{
             std::unique_ptr<FilamentObjectSelectorSystem> objectSelector = std::make_unique<FilamentObjectSelectorSystem>();
             // [DV-42] A câmera do selector é a CÓPIA que o setupSceneThreadCopies
             // entrega; o original do renderer não pode ser lido da SceneThread (R1).
-            // objectSelector->setCamera(m_renderer->getCurrentCamera());
-            objectSelector->attachTo(m_renderer->getScene());
+            // [DV-49] O attachTo foi para a tarefa de setup da SceneThread: a Scene
+            // só existe depois do setup do renderer.
 
             return objectSelector;
         };
@@ -206,10 +261,11 @@ namespace lite{
         //--------------------------------------------------------------------------------------------------------
         //UI
         //--------------------------------------------------------------------------------------------------------
-        // O renderer de UI é criado pelo FilamentSceneRenderer::setup() na render
-        // thread e pertence à Scene; aqui só se devolve o que já existe.
+        // [DV-44, DV-52] A UI é da main, e o UIInstance a tem desde a construção.
+        // Pela Scene não dá: a tarefa de setup da ViewThread (os binds) a pede
+        // antes de o renderer subir.
         virtual CEF_Filament_UIRendererThreaded* getUIRenderer() override {
-            return m_renderer->getScene()->getCurrentUI();
+            return m_uiInstance->getRenderer();
         };
 
         virtual UIInstance<CEF_Filament_UIRendererThreaded>* getUIInstance(FilamentScene* scene) override {
@@ -231,8 +287,6 @@ namespace lite{
         virtual UIButtonElement<CEF_Filament_UIRendererThreaded>* createButton(CEF_Filament_UIRendererThreaded* renderer, std::string label) override {
             return new CEF_UIButtonElement(renderer, label);
         };
-
-        int m_width = 0, m_height = 0;
 
         UIInstance<CEF_Filament_UIRendererThreaded>* m_uiInstance = nullptr;
 

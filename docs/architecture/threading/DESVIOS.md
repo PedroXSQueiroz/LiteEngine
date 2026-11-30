@@ -584,3 +584,102 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 - **Deletar:** continua o TODO vazio (D71).
 - **Input da UI:** o `sendInputEvent` continua com a lógica e roda na `TID_UI`, chamado pelo handler do bind bruto; a ligação é da Fase 7.
 - **Main:** cria a UI antes do renderer, e o laço antigo continua até a Fase 7. Como o `UIInstance::start()` não sobe mais o CEF, a UI não sobe até a Fase 7 (D64).
+
+---
+
+## Fase 7
+
+> As perguntas foram feitas antes da implementação (2026-11-29), em duas rodadas, e o Pedro respondeu todas.
+
+### DV-48 — O renderer lê a janela da ViewThread
+- **Lacuna:** pela DV-02, toda EngineThread nasce antes do primeiro launch, mas o handle nativo e o tamanho real da janela só existem depois do `view.waitReady()` (D70). O renderer os usa no setup (swapchain, viewport, projeção), e a UI usa o tamanho. Antes, o renderer recebia a `View*` e fazia `dynamic_cast` para o `SDLFilamentView`.
+- **Resposta do Pedro (2026-11-29):** "Renderer lê da ViewThread".
+- **Feito:**
+  - O `SceneRenderer` recebe a `ViewThread*` no construtor, emprestada (a dona é a main). A `View*`, o `m_width` e o `m_height` saíram.
+  - O `FilamentSceneRenderer::setup` lê da ViewThread o `getNativeWindow`, o `getWidth` e o `getHeight`. Sem handle, o setup falha, no lugar do antigo "View is not compatible".
+  - A main cria a UI com o tamanho pedido e, depois do `view.waitReady()`, chama `ui->resize(largura, altura)` antes do `ui->start()`.
+
+### DV-49 — Systems criados no configure, completados nas tarefas de setup
+- **Lacuna:** na §3.3, o `addSystem` acontece antes de qualquer thread subir. Só que o `FilamentWireframeSystem` precisa do Engine e da `filament::Scene` (construtor), do tamanho (`initialize`), da Scene lite (`attachTo`) e do `HighlightSet` original, e tudo isso só nasce no setup do renderer. O selector também precisa da Scene (`attachTo`).
+- **Resposta do Pedro (2026-11-29):** "Criar antes, completar depois".
+- **Feito:**
+  - O wireframe ganhou `setEngine` e `setFilamentScene`. O configurer o cria com `(nullptr, nullptr)`, o material e a cor. O `setupRenderThread` (tarefa de setup do renderer) entrega o Engine, a `filament::Scene`, o tamanho, a Scene e o `HighlightSet`.
+  - O `attachTo` do selector foi para a tarefa de setup da SceneThread.
+
+### DV-50 — A posição inicial da câmera pela navegação
+- **Lacuna:** o `setCameraState(offsetEye, offsetEye + offsetCenter)` da main antiga saiu (D34), e a navegação só escreve na cópia com o botão direito segurado. Sem mais nada, a câmera começaria onde a Filament a cria.
+- **Resposta do Pedro (2026-11-29):** "A navegação, ao receber".
+- **Feito:** o `setCamera` da navegação grava na cópia o local (posição + rotação do lookAt) e o alvo, com o `offsetEye`/`offsetCenter` de sempre, e comita uma vez no lote (`queueCommit`). Roda na tarefa de setup da SceneThread, e o lote sai no primeiro update dela.
+
+### DV-51 — Descida: a ViewThread checa quem recebe
+- **Lacuna:** na descida (ui → scene → render → view), a ViewThread continua viva e mandando invoke para a UI e a SceneThread, que já pararam. O enqueue é descartado com assert em Debug (D54), contra o critério da Fase 9 ("nenhum assert dispara").
+- **Respostas do Pedro (2026-11-29):**
+  - "Checar quem recebe, mas grave um memory explicando o contexto e as possíveis soluções para eu pensar melhor depois".
+  - Sobre o commit do resize, que vai por outro caminho: "Parece ser um problema menor, já que só acontece quando a janela muda de tamanho. Grave memory para ser resolvido depois".
+- **Feito:**
+  - `EngineThread::isAcceptingCommands()`, público.
+  - A ViewThread só faz o invoke (bind bruto e bindings) se o destino ainda aceita comandos.
+- **Fica como está** (memória `descent-commands-to-stopped-threads.md`):
+  - A consulta e o enqueue não são atômicos. Se o destino parar entre os dois, o assert ainda dispara; a janela é pequena.
+  - O commit do resize vai ao renderer pelo lote (`sendQueuedCommits`), sem a checagem. Se a janela mudar de tamanho entre o `render.stop()` e o `view.stop()`, o assert dispara.
+
+### DV-52 — O configurer recebe as threads pelo configure()
+- **Lacuna:** na §3.3, o configurer roda antes de qualquer thread subir, mas o `configure(SceneType* scene)` do `SceneConfigurer` recebia a Scene, que só nasce no setup do renderer. Ele também precisa da ViewThread, da SceneThread e da UI.
+- **Resposta do Pedro (2026-11-29):** "Pelo configure()".
+- **Feito:**
+  - `SceneConfigurer::configure(ViewThread*, SceneThread*, UIThread*)`, sem retorno. As três classes são do core e entram por declaração adiantada no header. O renderer continua no construtor do `EditorSceneConfigurer`.
+  - O `FilamentEditorSceneConfigurer` perdeu o width/height do construtor: o tamanho vem da ViewThread, dentro das tarefas.
+  - O `getGizmoSystem` e o `getWireframeSystem` perderam a Scene.
+  - O `configure` do `EditorSceneConfigurer`:
+    1. cria os 4 systems;
+    2. liga o callback seleção → gizmo e o predicado do picking (`setPickingAllowed`, DV-33);
+    3. faz o `addSystem` (render: wireframe; scene: gizmo, seleção e navegação);
+    4. chama o `setViewportOwner(renderer)` da ViewThread;
+    5. registra as 4 tarefas de setup:
+       - view: `createDefaultBinds` (DV-53);
+       - render: `loadScene3dInstances` (a mesma lógica de antes) + `setupRenderThread`;
+       - scene: `attachTo` do selector + `setupSceneThread`;
+       - ui (no ui_ready): `setupUIThread` + `configureUI`.
+  - As partes com tipos da Filament ficaram em três virtuais puras do `EditorSceneConfigurer`, que o `FilamentEditorSceneConfigurer` implementa (o modelo constava da pergunta):
+    - `setupRenderThread(viewThread, wireframe)`: o `IblConfig` e o `DirectionalLightConfig` com os valores do `setIBL` e do `addDirectionalLight` de antes, o `ViewportConfig` e o `UISurface` com o tamanho da ViewThread, o `HighlightSet` e o resto do wireframe (DV-49);
+    - `setupSceneThread(selector, gizmo, navigation)`: chama o `setupSceneThreadCopies` (Fase 5);
+    - `setupUIThread()`: o find com espera da cópia do `UISurface` e o `setUISurface`.
+  - O `getUIRenderer` do configurer Filament passou a devolver a UI pelo `UIInstance`. Pela Scene não dá, porque a tarefa de setup da ViewThread (os binds) a pede antes de o renderer subir.
+
+### DV-53 — Os binds padrão num contexto só
+- **Resposta do Pedro (2026-11-29):** "Um só, e devem ser de forma 'unificada'. Escreva um memory explicando muito detalhadamente o que está acontecendo para eu pensar melhor depois" (memória `input-binds-single-context.md`).
+- **Leitura adotada de "unificada":** todos os binds no mesmo contexto, sem separar por destino (UI × cena). Avisado no relatório da fase.
+- **Feito** (`EditorSceneConfigurer::createDefaultBinds`, na tarefa de setup da ViewThread): um `InputContext` de prioridade 0, sem consumo, com:
+  - botão direito, PRESSED + RELEASED → `navigation->onLookToggle`;
+  - W/S/D/A/Espaço/Ctrl esquerdo, PRESSED + RELEASED → `navigation->onMovement` (FRONT, BACK, RIGHT, LEFT, UP, DOWN);
+  - eixo MOUSE (o delta, sem gatilho) → `navigation->onLook` e `gizmo->onPointerMove`;
+  - botão esquerdo, PRESSED + RELEASED → `gizmo->onPointerButton`; depois, PRESSED → `selector->requestPick(posição, Shift esquerdo pressionado)`. O bind do gizmo vem antes (DV-40);
+  - bruto → `ui->sendInputEvent(entrada do frame)`, na UIThread.
+  - Uma `InputAction` por entrada: botão direito, cada tecla de movimento, eixo do mouse e botão esquerdo.
+- **Notas:**
+  - Pressionar e soltar viram dois binds com o mesmo handler. O valor do evento diz qual (1 e 0), como o handler espera (DV-40).
+  - O `onPointerMove` do gizmo recebe todo movimento do mouse, como o `digestInput` recebia todo evento. O arrasto só acontece com uma ação em curso.
+
+### DV-54 — O que saiu do SceneRenderer antigo (item 3)
+- **Resposta do Pedro (2026-11-29):** marcou as três opções: "getCurrentCamera", "Parâmetro CameraType" e "ui->stop() no cleanup".
+- **Feito:**
+  - Saíram do `SceneRenderer`: a `View*`, o `m_width`/`m_height`, as linhas comentadas do `m_nativeWindowHandle`, os `#include` sem uso, o `getCurrentCamera` e o parâmetro `CameraType` do template (agora `SceneRenderer<SceneType>`).
+  - O parâmetro `CameraType` do `EditorSceneConfigurer`, que ficou sem uso, também saiu. O `FilamentEditorSceneConfigurer` e a main mudaram junto.
+  - Saíram do `FilamentSceneRenderer`: o override do `getCurrentCamera`, os `#include` do `SDLFilamentView` e do `View.h`, a linha comentada e o `uiRenderer->stop()` do `cleanup` (a descida é da main).
+
+### Notas da Fase 7
+- **Main (§3.3):**
+  1. `CefExecuteProcess` primeiro;
+  2. constrói a `ViewThread` (com o `SDLFilamentView`), a UI, o renderer e a SceneThread;
+  3. cria o importer, o serializer, o mapper, o `UIInstance` e o configurer, e chama o `configure`;
+  4. launch/waitReady de view, render e scene;
+  5. `ui->resize` + `ui->start()`;
+  6. `start()` de view, render e scene;
+  7. `waitForQuitRequest()`;
+  8. a descida: `ui->stop()`, `sceneThread.stop()`, `sceneRenderer.stop()`, `viewThread.stop()`.
+- A ordem de construção é view, UI, render, scene (a §3.3 lista view, render, scene, UI). O renderer recebe a UI no construtor (DV-44), então ela nasce antes dele. Essa ordem define a dos produtores no flush.
+- Saíram da main o laço antigo, o picking inline, o `postCommand` comentado do wireframe, o `sdlKeyToInputKey`, o `SDL_Quit` (é do `Shutdown` da View, no `cleanup` da ViewThread) e o `SCENE_PATH` sem uso. O importer passou a ser criado depois do `CefExecuteProcess`.
+- Ficaram na main o `SetEnvironmentVariableA("OPENGL_DRIVER", ...)` e os `#include` do SDL.
+- **TODOs [Fase 7] resolvidos:** os comentários do configurer (seleção → gizmo, `addSystem`, iluminação, `setCamera`/`attachTo` do gizmo, `setCamera` do selector) e os da main.
+- **Falha na subida:** continua INDEFINIDA (DV-08). Se o setup da ViewThread falhar, o renderer falha sem handle, e o find da tarefa de setup da SceneThread fica esperando para sempre.
+- **O `SceneType` do `SceneConfigurer`** ficou sem uso no `configure`; o template não mudou.

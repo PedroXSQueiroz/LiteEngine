@@ -157,7 +157,8 @@ void ViewThread::processInput(const InputEvent& frame) {
     for (const std::unique_ptr<InputContext>& context : m_contexts) {
         if (hasInput) {
             for (InputBinding* binding : context->getRawBindings()) {
-                if (!binding->getTarget()) continue;
+                // [DV-51] Na descida, o destino que já parou não recebe o invoke.
+                if (!binding->getTarget() || !binding->getTarget()->isAcceptingCommands()) continue;
                 auto event = std::make_shared<RawInputEvent>();
                 event->input = frame;
                 binding->getTarget()->invoke(binding->getHandler(), event);
@@ -194,7 +195,8 @@ void ViewThread::runBinding(InputBinding& binding, glm::vec2 rawValue) {
         if (ActionState* state = action->getState()) state->set(value, phase);
     }
 
-    if (!fires || !binding.getTarget()) return;
+    // [DV-51] Na descida, o destino que já parou não recebe o invoke.
+    if (!fires || !binding.getTarget() || !binding.getTarget()->isAcceptingCommands()) return;
 
     auto event = std::make_shared<InputActionEvent>();
     event->value = value;

@@ -24,15 +24,19 @@ namespace lite {
 // Filament-specific implementation of WireframeSystem
 // Uses barycentric coordinates in vertex color to draw wireframe overlay
 //
-// Uso (configuração antes do launch, sem nenhuma thread ativa; os recursos GPU
-// são criados de forma preguiçosa no primeiro hook, que roda na render thread):
-//   wireframe = make_unique<FilamentWireframeSystem>(engine, fScene);
-//   wireframe->initialize(w, h);
+// Uso [DV-49] (Pedro: "Criar antes, completar depois"). No configure, sem
+// nenhuma thread ativa, ainda não há Engine nem cena:
+//   wireframe = make_unique<FilamentWireframeSystem>(nullptr, nullptr);
 //   wireframe->setMaterialPath(".../wireframe.filamat");
 //   wireframe->setWireframeColor({...});
+//   renderer.addSystem(std::move(wireframe));   // [D39]
+// A tarefa de setup do renderer (render thread) o completa:
+//   wireframe->setEngine(engine);
+//   wireframe->setFilamentScene(fScene);
+//   wireframe->initialize(w, h);
 //   wireframe->attachTo(liteScene);
 //   wireframe->setHighlightSet(highlightSet);   // o original do renderer [D46]
-//   renderer.addSystem(std::move(wireframe));   // [D39]
+// Os recursos GPU são criados de forma preguiçosa no primeiro hook.
 //
 // THREADING: o destrutor destrói recursos GPU; o system morre no cleanup do
 // renderer, na render thread, antes do Engine (DV-07).
@@ -40,6 +44,11 @@ class FilamentWireframeSystem : public WireframeSystem<FilamentMeshAsset3dInstan
 public:
     explicit FilamentWireframeSystem(filament::Engine* engine, filament::Scene* scene);
     ~FilamentWireframeSystem() override;
+
+    // [DV-49] O Engine e a filament::Scene só existem depois do setup do
+    // renderer: a tarefa de setup dele os entrega.
+    void setEngine(filament::Engine* engine) { m_engine = engine; }
+    void setFilamentScene(filament::Scene* scene) { m_scene = scene; }
 
     // Liga o sistema à cena que ele observa (auto-track e limpeza de deletados)
     void attachTo(FilamentScene* liteScene) { m_liteScene = liteScene; }

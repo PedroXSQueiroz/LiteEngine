@@ -60,7 +60,20 @@ namespace lite{
     // [§3.11; DV-41, DV-43] A CÓPIA da câmera. A navegação a possui porque é
     // quem escreve nela (Pedro: "a posse vá para os systems"); o selector e o
     // gizmo a pegam emprestada pelo getCamera().
-    void setCamera(std::unique_ptr<CameraAsset3dInstance<TransformType>> camera) { m_camera = std::move(camera); }
+    // [DV-50] Ao receber a cópia, a navegação grava nela a posição inicial (o
+    // offsetEye/offsetCenter de sempre) e comita uma vez, no lugar do
+    // setCameraState da main antiga (Pedro: "A navegação, ao receber"). Roda na
+    // SceneThread (tarefa de setup); o lote sai no primeiro update.
+    void setCamera(std::unique_ptr<CameraAsset3dInstance<TransformType>> camera) {
+        m_camera = std::move(camera);
+        if (!m_camera) return;
+
+        const glm::vec3 target = offsetEye + offsetCenter;
+        m_camera->setLocalMatrix(glm::inverse(glm::lookAt(offsetEye, target, glm::vec3(0.0f, 1.0f, 0.0f))));
+        m_camera->lookAt(target);   // na cópia, só guarda o alvo (R19)
+        ThreadRegistry::current()->queueCommit(*m_camera);
+        currentCamLocation = offsetEye;
+    }
     CameraAsset3dInstance<TransformType>* getCamera() { return m_camera.get(); }
 
     // [§3.11; DV-40] Os eventos dos binds (Pedro: "Evento direto"), no lugar do

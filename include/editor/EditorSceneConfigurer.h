@@ -5,6 +5,14 @@
 #include <core/SceneScopeSystem.h>
 #include <core/ui/elements/UIElements.h>
 #include <core/assets/importer/Asset3dImporter.h>
+#include <core/scene/SceneThread.h>
+#include <core/ui/UIThread.h>
+#include <core/view/ViewThread.h>
+#include <core/input/InputAction.h>
+#include <core/input/InputActionEvent.h>
+#include <core/input/InputBinding.h>
+#include <core/input/InputContext.h>
+#include <core/input/RawInputEvent.h>
 
 #include <core/data/assets/Asset3dData.h>
 #include <core/data/assets/MaterialData.h>
@@ -19,6 +27,8 @@
 #include <filament/data/assets/FilamentAsset3dTransform.h>
 
 #include <memory>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace lite{
@@ -29,7 +39,6 @@ namespace lite{
         TransformConcept TransformType,
         Asset3dConcept AssetType,
         MeshAsset3dConcept MeshType,
-        CameraConcept CameraType,
         Asset3dInstanceFactoryConcept InstanceFactory,
         typename UIRendererType //TODO: CRIAR UM CONCEPT PARA OBRIGAR ESSE TEMPLATE A HERADR DE UIRENDERER?
     >
@@ -39,7 +48,7 @@ namespace lite{
 
         EditorSceneConfigurer(
                 Asset3dImporter* importer
-            ,   SceneRenderer<SceneType, CameraType>* renderer
+            ,   SceneRenderer<SceneType>* renderer
             ,   SceneSerializer* serializer
             ,   SceneDTOMapper<
                     AssetType
@@ -53,62 +62,219 @@ namespace lite{
         ,   m_serializer(serializer)
         ,   m_sceneMapper(sceneMapper) {};
 
-        virtual SceneType* configure(SceneType* scene) override {
-            
-            std::unique_ptr<ObjectSelectorSystem<SceneType, TransformType>> selector = getObjectSelectorSystem();
-            std::unique_ptr<GizmoSystem<SceneOverlayGizmoType, TransformType>> gizmoSystem = getGizmoSystem(scene);
-            selector->m_onSelectedObjectsChange.push_back([scene](std::set<Asset3dInstance<TransformType>*> selectedObjects){
-                // TODO [Fase 7]: os systems saíram da Scene (D39); o getSystemOfType não
-                // existe mais. A ligação seleção → gizmo é refeita com as threads (§2.8).
-                GizmoSystem<SceneOverlayGizmoType, TransformType>* currentGizmoSystem = nullptr; // scene->getSystemOfType<GizmoSystem<SceneOverlayGizmoType, TransformType>>();
-                currentGizmoSystem->setOperatingAssets(
-                    vector<Asset3dInstance<TransformType>*>(selectedObjects.begin(), selectedObjects.end())
+        // [§3.3, passo 3; DV-52] Nenhuma thread ativa: o configure só registra. Os
+        // systems vão para as threads (addSystem, na ordem de hoje), e o resto
+        // vira tarefa de setup de cada thread (addSetupTask), que roda quando ela
+        // sobe. A Scene e o tamanho da janela só existem dentro das tarefas.
+        virtual void configure(ViewThread* viewThread, SceneThread* sceneThread, UIThread* uiThread) override {
+
+            std::unique_ptr<GizmoSystem<SceneOverlayGizmoType, TransformType>> gizmoSystem = getGizmoSystem();
+            std::unique_ptr<ObjectSelectorSystem<SceneType, TransformType>> selectorSystem = getObjectSelectorSystem();
+            std::unique_ptr<WireframeSystem<MeshType>> wireframeSystem = getWireframeSystem();
+            std::unique_ptr<EditorNavigationSystem<TransformType>> navigationSystem = getNavigationSystem();
+
+            // [§2.8] Os ponteiros, pegos antes do std::move: os systems passam a ser
+            // das threads, e as tarefas e os handlers os usam emprestados.
+            GizmoSystem<SceneOverlayGizmoType, TransformType>* gizmo = gizmoSystem.get();
+            ObjectSelectorSystem<SceneType, TransformType>* selector = selectorSystem.get();
+            WireframeSystem<MeshType>* wireframe = wireframeSystem.get();
+            EditorNavigationSystem<TransformType>* navigation = navigationSystem.get();
+
+            // [§2.8] Seleção → gizmo, ligado aqui como antes. Os dois são da
+            // SceneThread, e o callback roda nela.
+            selector->m_onSelectedObjectsChange.push_back([gizmo](std::set<Asset3dInstance<TransformType>*> selectedObjects){
+                gizmo->setOperatingAssets(
+                    std::vector<Asset3dInstance<TransformType>*>(selectedObjects.begin(), selectedObjects.end())
                 );
             });
-            
-            
-            // TODO [Fase 7]: os systems saíram da Scene (D39); o configurer passa a
-            // usar o addSystem das threads.
-            // scene->addSystem(std::move( gizmoSystem ));
-            // scene->addSystem(std::move( selector ));
-            // scene->addSystem(getWireframeSystem(scene));
-            // scene->addSystem(getNavigationSystem());
 
-            scene = configureUI(scene);
+            // [DV-33; §3.9, passo 3] O picking só roda se o gizmo não iniciou uma ação.
+            selector->setPickingAllowed([gizmo]() {
+                return !gizmo->getCurrentGizmoAction().has_value();
+            });
 
-            scene = loadScene3dInstances(scene);
+            // [D39, D63] render: o wireframe; scene: gizmo, seleção e navegação, na
+            // ordem de hoje.
+            m_renderer->addSystem(std::move(wireframeSystem));
+            sceneThread->addSystem(std::move(gizmoSystem));
+            sceneThread->addSystem(std::move(selectorSystem));
+            sceneThread->addSystem(std::move(navigationSystem));
 
-            /*----------------------------------------------------------------------------
-            SETUP LIGHTING (posted to render thread command queue)
-            ----------------------------------------------------------------------------*/
-            // TODO [Fase 7]: o setIBL e o addDirectionalLight saíram (D38); viram
-            // IblConfig e DirectionalLightConfig, criados na tarefa de setup do renderer.
-            std::string iblPath = "D:/Workspace/LiteEngine/3rd_party/filament/out/samples/assets/ibl/lightroom_14b";
-            // m_renderer->setIBL(iblPath, 30000.0f);
+            // [§3.3, §3.12] A ViewThread pede ao renderer a cópia do ViewportConfig
+            // depois do start.
+            viewThread->setViewportOwner(m_renderer);
 
-            // m_renderer->addDirectionalLight(
-            //     {1.0f, 1.0f, 0.95f},
-            //     100000.0f,
-            //     {0.6f, -1.0f, -0.8f},
-            //     false
-            // );
-            
-            return scene;    
+            // [§3.3] view: os binds padrão, que são objetos dela; não espera ninguém.
+            viewThread->addSetupTask([this, viewThread, sceneThread, uiThread, gizmo, selector, navigation]() {
+                createDefaultBinds(viewThread, sceneThread, uiThread, gizmo, selector, navigation);
+            });
+
+            // [§3.3] render: o default_scene.le (populateFromDto → create, como
+            // antes) e a parte do backend (configs, HighlightSet, UISurface e o
+            // resto do wireframe, DV-49).
+            m_renderer->addSetupTask([this, viewThread, wireframe]() {
+                loadScene3dInstances(m_renderer->getScene());
+                setupRenderThread(viewThread, wireframe);
+            });
+
+            // [§3.3] scene: o selector consulta a Scene do renderer, que já existe
+            // (DV-49); depois, as cópias e o gizmo (finds com espera, D67).
+            sceneThread->addSetupTask([this, gizmo, selector, navigation]() {
+                selector->attachTo(m_renderer->getScene());
+                setupSceneThread(selector, gizmo, navigation);
+            });
+
+            // [§3.3, D65] ui: no ui_ready, a cópia do UISurface e os painéis (o
+            // configureUI de antes).
+            uiThread->addSetupTask([this]() {
+                setupUIThread();
+                configureUI(m_renderer->getScene());
+            });
         };
 
         public:
         //--------------------------------------------------------------------------------------------------------
         //SYSTEMS
         //--------------------------------------------------------------------------------------------------------
-        virtual std::unique_ptr<GizmoSystem<SceneOverlayGizmoType, TransformType>> getGizmoSystem(SceneType* scene) = 0;
+        // [DV-52] Sem a Scene: o configure roda antes de ela existir.
+        virtual std::unique_ptr<GizmoSystem<SceneOverlayGizmoType, TransformType>> getGizmoSystem() = 0;
 
-        virtual std::unique_ptr<WireframeSystem<MeshType>> getWireframeSystem(SceneType* scene) = 0;
+        virtual std::unique_ptr<WireframeSystem<MeshType>> getWireframeSystem() = 0;
 
         virtual std::unique_ptr<ObjectSelectorSystem<SceneType, TransformType>> getObjectSelectorSystem() = 0;
 
         virtual std::unique_ptr<EditorNavigationSystem<TransformType>> getNavigationSystem() = 0;   // [DV-41] template
-        
-        SceneRenderer<SceneType, CameraType>* m_renderer;
+
+        SceneRenderer<SceneType>* m_renderer;
+        //--------------------------------------------------------------------------------------------------------
+        //SETUP TASKS
+        //--------------------------------------------------------------------------------------------------------
+        protected:
+
+        // [DV-52] As partes das tarefas de setup com tipos do backend, que a
+        // implementação fornece. Cada uma roda na thread da sua tarefa.
+
+        // Render thread, depois do load da cena: as configs, o HighlightSet, o
+        // UISurface e o resto do wireframe (DV-49). O tamanho vem da ViewThread (D70).
+        virtual void setupRenderThread(ViewThread* viewThread, WireframeSystem<MeshType>* wireframe) = 0;
+
+        // SceneThread: as cópias da câmera, do ViewportConfig e do HighlightSet, e o gizmo.
+        virtual void setupSceneThread(
+                ObjectSelectorSystem<SceneType, TransformType>* selector
+            ,   GizmoSystem<SceneOverlayGizmoType, TransformType>* gizmo
+            ,   EditorNavigationSystem<TransformType>* navigation) = 0;
+
+        // UIThread, no ui_ready, antes dos painéis: a cópia do UISurface.
+        virtual void setupUIThread() = 0;
+
+        //--------------------------------------------------------------------------------------------------------
+        //INPUT
+        //--------------------------------------------------------------------------------------------------------
+        // [§3.3, §3.12; DV-53] A tarefa de setup da ViewThread: os binds padrão,
+        // que reproduzem a entrada da main antiga, num contexto só e sem consumo
+        // (Pedro: "Um só, e devem ser de forma 'unificada'"). Os handlers
+        // capturam por valor (R14) e rodam na thread de destino, pelo invoke
+        // (D42); o system recebe o evento e faz o resto (DV-40).
+        void createDefaultBinds(
+                ViewThread* viewThread
+            ,   SceneThread* sceneThread
+            ,   UIThread* uiThread
+            ,   GizmoSystem<SceneOverlayGizmoType, TransformType>* gizmo
+            ,   ObjectSelectorSystem<SceneType, TransformType>* selector
+            ,   EditorNavigationSystem<TransformType>* navigation)
+        {
+            auto context = std::make_unique<InputContext>(viewThread, 0);
+
+            // Uma ação por entrada: a ViewThread guarda nela o valor e a fase.
+            auto newAction = [viewThread](INPUT_ACTION_TYPES type) {
+                auto action = std::make_unique<InputAction>(viewThread, type);
+                const int actionId = action->getId();
+                viewThread->addAction(std::move(action));
+                return actionId;
+            };
+
+            // Tecla ou botão, com gatilho.
+            auto bindKey = [viewThread, &context](INPUT_KEYS key, INPUT_TRIGGERS trigger, int actionId,
+                                                  InputBinding::Handler handler, EngineThread* target) {
+                auto binding = std::make_unique<InputBinding>(viewThread, key, actionId, std::move(handler), target);
+                binding->setTrigger(trigger);
+                context->addBinding(std::move(binding));
+            };
+
+            // Pressionar e soltar: dois binds com o mesmo handler, e o valor diz
+            // qual (1 ao pressionar, 0 ao soltar).
+            auto bindPressAndRelease = [&bindKey](INPUT_KEYS key, int actionId,
+                                                  InputBinding::Handler handler, EngineThread* target) {
+                bindKey(key, INPUT_TRIGGERS::PRESSED, actionId, handler, target);
+                bindKey(key, INPUT_TRIGGERS::RELEASED, actionId, std::move(handler), target);
+            };
+
+            // Eixo, sem gatilho: dispara em todo frame com valor. No MOUSE, o
+            // valor é o delta, e o evento leva a posição.
+            auto bindAxis = [viewThread, &context](INPUT_ANALOGS axis, int actionId,
+                                                   InputBinding::Handler handler, EngineThread* target) {
+                context->addBinding(std::make_unique<InputBinding>(viewThread, axis, actionId, std::move(handler), target));
+            };
+
+            // Botão direito: liga e desliga olhar + mover.
+            bindPressAndRelease(INPUT_KEYS::MOUSE_RIGHT, newAction(INPUT_ACTION_TYPES::BUTTON),
+                [navigation](const EventType& event) {
+                    navigation->onLookToggle(static_cast<const InputActionEvent&>(event));
+                }, sceneThread);
+
+            // W/S/D/A/Espaço/Ctrl esquerdo: frente, trás, direita, esquerda, sobe e desce.
+            const std::pair<INPUT_KEYS, NAVIGATION_MOVEMENTS> movements[] = {
+                { INPUT_KEYS::KEY_W,     NAVIGATION_MOVEMENTS::FRONT },
+                { INPUT_KEYS::KEY_S,     NAVIGATION_MOVEMENTS::BACK  },
+                { INPUT_KEYS::KEY_D,     NAVIGATION_MOVEMENTS::RIGHT },
+                { INPUT_KEYS::KEY_A,     NAVIGATION_MOVEMENTS::LEFT  },
+                { INPUT_KEYS::KEY_SPACE, NAVIGATION_MOVEMENTS::UP    },
+                { INPUT_KEYS::KEY_LCTRL, NAVIGATION_MOVEMENTS::DOWN  },
+            };
+            for (const std::pair<INPUT_KEYS, NAVIGATION_MOVEMENTS>& entry : movements) {
+                const NAVIGATION_MOVEMENTS movement = entry.second;
+                bindPressAndRelease(entry.first, newAction(INPUT_ACTION_TYPES::BUTTON),
+                    [navigation, movement](const EventType& event) {
+                        navigation->onMovement(movement, static_cast<const InputActionEvent&>(event));
+                    }, sceneThread);
+            }
+
+            // Mouse: o delta vira olhar (com o botão direito segurado), e a posição
+            // refaz o raio do arrasto do gizmo, como o digestInput em todo evento.
+            const int pointerAction = newAction(INPUT_ACTION_TYPES::AXIS_2D);
+            bindAxis(INPUT_ANALOGS::MOUSE, pointerAction,
+                [navigation](const EventType& event) {
+                    navigation->onLook(static_cast<const InputActionEvent&>(event));
+                }, sceneThread);
+            bindAxis(INPUT_ANALOGS::MOUSE, pointerAction,
+                [gizmo](const EventType& event) {
+                    gizmo->onPointerMove(static_cast<const InputActionEvent&>(event));
+                }, sceneThread);
+
+            // Botão esquerdo: o gizmo trata primeiro, porque o bind dele vem antes e
+            // os invokes rodam na ordem (DV-40). Pressionar acha a peça, e soltar
+            // termina o arrasto. Depois, o clique vira um pedido de picking,
+            // aditivo com o Shift esquerdo segurado (§3.9).
+            const int clickAction = newAction(INPUT_ACTION_TYPES::BUTTON);
+            bindPressAndRelease(INPUT_KEYS::MOUSE_LEFT, clickAction,
+                [gizmo](const EventType& event) {
+                    gizmo->onPointerButton(static_cast<const InputActionEvent&>(event));
+                }, sceneThread);
+            bindKey(INPUT_KEYS::MOUSE_LEFT, INPUT_TRIGGERS::PRESSED, clickAction,
+                [selector](const EventType& event) {
+                    const auto& click = static_cast<const InputActionEvent&>(event);
+                    selector->requestPick(click.pointer, click.pressedKeys.contains(INPUT_KEYS::KEY_LSHIFT));
+                }, sceneThread);
+
+            // Bruto: a entrada inteira do frame vai para a UI (o sendInputEvent de antes).
+            UIRendererType* ui = getUIRenderer();
+            context->addBinding(std::make_unique<InputBinding>(viewThread,
+                [ui](const EventType& event) {
+                    ui->sendInputEvent(static_cast<const RawInputEvent&>(event).input);
+                }, uiThread));
+
+            viewThread->pushContext(std::move(context));
+        }
         //--------------------------------------------------------------------------------------------------------
         //UI
         //--------------------------------------------------------------------------------------------------------

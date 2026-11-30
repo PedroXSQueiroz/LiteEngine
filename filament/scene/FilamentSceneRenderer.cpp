@@ -9,15 +9,14 @@
 
 #include <filament/assets/instanceFactory/FilamentInstanceFactory.h>
 #include <filament/utils/FilamentUtils.h>
-#include <filament/view/SDL/SDLFilamentView.h>
 #include <CEF/ui/CEF_Filament_UIRendererThreaded.h>
 
 #include <iostream>
 
 namespace lite {
 
-FilamentSceneRenderer::FilamentSceneRenderer(View* view, int width, int height, CEF_Filament_UIRendererThreaded* ui)
-    : SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>(view, width, height)
+FilamentSceneRenderer::FilamentSceneRenderer(ViewThread* viewThread, CEF_Filament_UIRendererThreaded* ui)
+    : SceneRenderer<FilamentScene>(viewThread)
     , m_ui(ui)
 {
     // Quem lança a thread é a main (launch(), §3.3).
@@ -82,16 +81,18 @@ bool FilamentSceneRenderer::setup() {
 
     FilamentUtils::setEngine(m_engine);
 
-    SDLFilamentView* currentView = dynamic_cast<SDLFilamentView*>(m_view);
-    
-    if(!currentView)
-    {
-        std::cerr << "FilamentSceneRenderer: View is not compatible" << std::endl;
+    // [D70; DV-48] O handle nativo e o tamanho que a ViewThread publicou antes
+    // do ready dela: a main só lança o renderer depois do view.waitReady().
+    void* nativeWindow = m_viewThread ? m_viewThread->getNativeWindow() : nullptr;
+    if (!nativeWindow) {
+        std::cerr << "FilamentSceneRenderer: no native window from the ViewThread" << std::endl;
         return false;  // cleanup() destrói o engine
     }
+    const int width = m_viewThread->getWidth();
+    const int height = m_viewThread->getHeight();
 
     // --- SwapChain ---
-    m_swapChain = m_engine->createSwapChain(currentView->getNativeWindow());
+    m_swapChain = m_engine->createSwapChain(nativeWindow);
     if (!m_swapChain) {
         std::cerr << "FilamentSceneRenderer: failed to create swap chain" << std::endl;
         return false;  // cleanup() destrói o engine
@@ -120,8 +121,8 @@ bool FilamentSceneRenderer::setup() {
     view->setCamera(m_camera->getFilamentCamera());
     view->setScene(m_scene->getFilamentScene());
     view->setPostProcessingEnabled(true);
-    view->setViewport({0, 0, (uint32_t)m_width, (uint32_t)m_height});
-    m_camera->setProjection(45.0f, float(m_width) / float(m_height), 0.1f, 2000.0f);
+    view->setViewport({0, 0, (uint32_t)width, (uint32_t)height});
+    m_camera->setProjection(45.0f, float(width) / float(height), 0.1f, 2000.0f);
 
     // --- Overlay [DV-30] ---
     // Cena + view próprias: o que é desenhado nelas compõe POR CIMA da cena 3D,
@@ -248,11 +249,9 @@ void FilamentSceneRenderer::cleanup() {
         auto* filamentRenderer = m_scene->getFilamentRenderer();
         auto* filamentView     = m_scene->getFilamentView();
         auto* filamentScene    = m_scene->getFilamentScene();
-        auto* uiRenderer       = m_scene->getCurrentUI();
 
-        if (uiRenderer) {
-            uiRenderer->stop();
-        }
+        // [DV-54] O stop da UI saiu: a descida é da main (§3.3, passo 10), e a
+        // UI para antes do renderer.
 
         m_scene.reset();
         m_camera.reset();

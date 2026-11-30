@@ -8,7 +8,6 @@
 
 #include <core/scene/SceneRenderer.h>
 #include <core/scene/HighlightSet.h>
-#include <core/view/View.h>
 #include <filament/scene/FilamentScene.h>
 #include <filament/scene/FilamentOverlayScene.h>
 #include <filament/data/assets/FilamentCameraAsset3dInstance.h>
@@ -29,16 +28,13 @@ namespace lite {
 // (D61). A base fornece a render thread, o flush e o ciclo de vida; esta classe
 // fornece setup/update/cleanup/finalizeDeletion (todas executando na render
 // thread — thread affinity do filament::Engine).
-class FilamentSceneRenderer : public SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance> {
+class FilamentSceneRenderer : public SceneRenderer<FilamentScene> {
 public:
     // [DV-44] A UI chega emprestada: ela é uma EngineThread (UIThread), criada
     // pela main antes do primeiro launch (DV-02). O setup a entrega à Scene.
-    FilamentSceneRenderer(View* view, int width, int height, CEF_Filament_UIRendererThreaded* ui);
+    // [DV-48] A ViewThread também: o setup lê dela o handle nativo e o tamanho.
+    FilamentSceneRenderer(ViewThread* viewThread, CEF_Filament_UIRendererThreaded* ui);
     ~FilamentSceneRenderer() override;
-
-    virtual FilamentCameraAsset3dInstance* getCurrentCamera() override{
-        return this->m_camera.get();
-    }
 
     // [D38, D46, D44] Criação das configs, do HighlightSet e do UISurface, para
     // a tarefa de setup do renderer (D49). O renderer é o dono dos originais e
@@ -84,7 +80,6 @@ private:
     filament::Scene* m_overlayFilamentScene{nullptr};
     filament::View* m_overlayView{nullptr};
     std::unique_ptr<FilamentOverlayScene> m_overlayScene;
-    // void* m_nativeWindowHandle;
 };
 
 } // namespace lite

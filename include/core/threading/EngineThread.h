@@ -48,6 +48,11 @@ public:
     int  index() const;
     bool isOwnerThread() const;
 
+    // [D54; DV-51] Se a thread ainda aceita comandos (false depois do stop). Na
+    // descida, a ViewThread consulta o destino antes do invoke (Pedro: "Checar
+    // quem recebe"). A consulta e o enqueue não são atômicos (ver DESVIOS.md).
+    bool isAcceptingCommands() const { return m_acceptingCommands.load(); }
+
     // Comandos (produtoras). Descartados depois do stop [D54].
     int  enqueue(CommitCommand); int enqueue(CreateCommand); int enqueue(DestroyCommand);
     int  enqueue(FindCommand);   int enqueue(EventCommand);
