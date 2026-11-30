@@ -127,9 +127,9 @@ namespace lite{
 
             // [§3.3, D65] ui: no ui_ready, a cópia do UISurface e os painéis (o
             // configureUI de antes).
-            uiThread->addSetupTask([this]() {
+            uiThread->addSetupTask([this, uiThread]() {
                 setupUIThread();
-                configureUI(m_renderer->getScene());
+                configureUI(m_renderer->getScene(), uiThread);
             });
         };
 
@@ -297,7 +297,7 @@ namespace lite{
 
         virtual UITreeElement<UIRendererType, Node*>* createTreeView(UIRendererType* renderer) = 0;
 
-        SceneType* configureUI(SceneType* scene){
+        SceneType* configureUI(SceneType* scene, EngineThread* owerThread){
             UIRendererType* uiRenderer = getUIRenderer();
             UIInstance<UIRendererType>* uiInstance = this->getUIInstance(scene);
 
@@ -319,7 +319,7 @@ namespace lite{
             leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(uiInput), 1, 0, 1, 2);
 
 
-            UIButtonElement<UIRendererType>* loadModelButton = createButton(uiRenderer, "Carregar");
+            std::unique_ptr<UIButtonElement<UIRendererType>> loadModelButton = std::unique_ptr<UIButtonElement<UIRendererType>>(createButton(uiRenderer, "Carregar"));
             // [O1/R14] Captura por VALOR: o callback roda depois que configureUI
             // retorna (clique na thread de UI do CEF); com [&], scene e uiInput
             // seriam referências a locais de uma pilha que já não existe.
@@ -328,17 +328,17 @@ namespace lite{
                 Asset3dData rootNode;
                 std::vector<std::unique_ptr<MaterialData>> materials;
                 
-                if (importer->import(uiInput->getText(), rootNode, materials)) {
-                    scene->create(
-                        rootNode,
-                        materials,
-                        TransformUtils<FilamentAsset3dTransform>::build(),
-                        true
-                    );
-                }
+                // if (importer->import(uiInput->getText(), rootNode, materials)) {
+                //     scene->create(
+                //         rootNode,
+                //         materials,
+                //         TransformUtils<FilamentAsset3dTransform>::build(),
+                //         true
+                //     );
+                // }
             });
 
-            UIButtonElement<UIRendererType>* deleteModelButton = createButton(uiRenderer, "Deletar");
+            std::unique_ptr<UIButtonElement<UIRendererType>> deleteModelButton = std::unique_ptr<UIButtonElement<UIRendererType>>(createButton(uiRenderer, "Deletar"));
             // [O1/R14] Captura por valor, mesmo motivo do Carregar.
             deleteModelButton->registerEvent("click", [this, scene, uiInput](UIRendererType*, int, std::string) {
                 //TODO: OBTER INSTANCIAS SELECIONADAS, RETORNAR m_selectedObjects DE DENTRO DO SELECTOR
@@ -346,7 +346,7 @@ namespace lite{
                 
             });
 
-            UIButtonElement<UIRendererType>* saveSceneButton = createButton(uiRenderer, "Salvar");
+            std::unique_ptr<UIButtonElement<UIRendererType>> saveSceneButton = std::unique_ptr<UIButtonElement<UIRendererType>>(createButton(uiRenderer, "Salvar"));
             // [D59; §3.14] Salvar = find das raízes + cópias profundas + DTO e
             // serialização na UIThread (o clique chega pelo OnQuery, na TID_UI).
             saveSceneButton->registerEvent("click",  [
@@ -385,27 +385,31 @@ namespace lite{
 
             });
 
-            leftPanel->addChildComponent(loadModelButton, 2, 0);
-            leftPanel->addChildComponent(deleteModelButton, 2, 1);
-            leftPanel->addChildComponent(saveSceneButton, 3, 0);
+            leftPanel->addChildComponent(std::move(loadModelButton), 2, 0);
+            leftPanel->addChildComponent(std::move(deleteModelButton), 2, 1);
+            leftPanel->addChildComponent(std::move(saveSceneButton), 3, 0);
 
-            UIPanelElement<UIRendererType>* treeScenePanel = createPanel(uiRenderer);
-            root->addChildComponent(treeScenePanel, 0, 0);
-
-            UITreeElement<UIRendererType, Node*>* treeScene = createTreeView(uiRenderer);
-            treeScenePanel->addChildComponent(treeScene, 0, 0, 1, 1);
+            std::unique_ptr<UIPanelElement<UIRendererType>> treeScenePanel = std::unique_ptr<UIPanelElement<UIRendererType>>(createPanel(uiRenderer));
+            std::unique_ptr<UITreeElement<UIRendererType, Node*>> treeScene = std::unique_ptr<UITreeElement<UIRendererType, Node*>>(createTreeView(uiRenderer));
+            
+            // O id da tree só é definitivo depois do draw() (todo draw gera id novo)
+            uiInstance->registerComponent(treeScene.get());
+            
+            treeScenePanel->addChildComponent(std::move(treeScene), 0, 0, 1, 1);
+            root->addChildComponent(std::move(treeScenePanel), 0, 0);
 
             root->draw();
 
-            // O id da tree só é definitivo depois do draw() (todo draw gera id novo)
-            uiInstance->registerComponent(treeScene);
+            //TODO: CREATE A WAY TO GET CHILD COMPONENTS BY ROW AND COLUMN COORDINATES
+            int treeScenePanelId = root->m_childElements[1].getElement()->getId();
 
             // A tree é populada no postInit do controller, quando a cena já tem instâncias
-            scene->addSystem(std::make_unique<EditorUIController<SceneType, TransformType, UIRendererType>>(
+            std::unique_ptr<EditorUIController<SceneType, TransformType, UIRendererType>> editorController = std::make_unique<EditorUIController<SceneType, TransformType, UIRendererType>>(
                 scene,
                 uiInstance,
-                treeScene->getId()
-            ));
+                treeScenePanelId
+            );
+            owerThread->addSystem(std::move( editorController ) );
 
             return scene;
         };

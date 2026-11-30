@@ -121,14 +121,6 @@ namespace lite{
         ,   m_childElements(std::vector<PanelGridCell>())
         {};
 
-        virtual int drawContainer(
-            int parentId,
-            int line,
-            int column,
-            int lineSpan = 0,
-            int columnSpan = 0
-        ) = 0;
-
         // [DV-46] O painel passa a possuir o filho; devolve o ponteiro emprestado.
         UIElement<URT>* addChildComponent(std::unique_ptr<UIElement<URT>> element,
             int line,
@@ -155,6 +147,14 @@ namespace lite{
             this->m_childElements.push_back(std::move(cell));
         }
 
+        virtual int drawContainer(
+            int parentId,
+            int line,
+            int column,
+            int lineSpan = 0,
+            int columnSpan = 0
+        ) = 0;
+        
         virtual int draw(
             int parentId = UIElement<URT>::EMPTY_ELEMENT_ID,
             int line = 0,
@@ -190,13 +190,14 @@ namespace lite{
             return idContainer;
         };
 
+        std::vector<PanelGridCell> m_childElements;
+        
     protected:
 
         // [DV-46] Cópia mínima: sem os filhos, que são objetos próprios.
         UIPanelElement(const UIPanelElement& original, CopyTag tag)
             : UIElement<URT>(original, tag) {}
 
-        std::vector<PanelGridCell> m_childElements;
     };
 
     template<UIRendererConcept URT>
@@ -366,7 +367,7 @@ namespace lite{
                 data(data) {};
         };
 
-        UITreeElement(URT* uiRenderer): UIElement<URT>(uiRenderer) {};
+        UITreeElement(EngineThread* owner, URT* uiRenderer): UIElement<URT>(owner, uiRenderer) {};
 
         std::optional<UITreeComponentNode> createNode(std::string label, DataType data, int parentId = -1){
 
@@ -430,6 +431,12 @@ namespace lite{
         }
 
     protected:
+
+        // [DV-46] Cópia mínima: o id e o pai (base) + os nós da árvore. Os eventos
+        // ficam no original.
+        UITreeElement(const UITreeElement& original, CopyTag tag)
+            : UIElement<URT>(original, tag)
+            , m_nodes(original.m_nodes) {}
 
         // Envia a arvore inteira (m_nodes) de uma vez para a implementacao concreta.
         virtual void redrawTree() = 0;

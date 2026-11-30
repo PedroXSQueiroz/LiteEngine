@@ -133,7 +133,7 @@ public:
     using UITreeComponentNode = typename UITreeElement<CEF_Filament_UIRendererThreaded, DataType>::UITreeComponentNode;
 
     CEF_UITreeElement(CEF_Filament_UIRendererThreaded* renderer)
-        : UITreeElement<CEF_Filament_UIRendererThreaded, DataType>(renderer) {};
+        : UITreeElement<CEF_Filament_UIRendererThreaded, DataType>(renderer, renderer) {};
 
     virtual bool isFoccused() override { return false; }
 
@@ -160,7 +160,19 @@ public:
         return this->m_currentId;
     }
 
+    // Template: o corpo fica no header; no .cpp, o main.cpp não o enxerga (LNK2001).
+    void applyChanges(const EngineThreadBounded& src, const FlushAccess& access) override {
+
+    }
+
+    std::unique_ptr<EngineThreadBounded> copy() const override {
+        return std::unique_ptr<EngineThreadBounded>(new CEF_UITreeElement(*this, CopyTag{}));
+    }
+
 protected:
+
+    CEF_UITreeElement(const CEF_UITreeElement& original, CopyTag tag)
+        : UITreeElement<CEF_Filament_UIRendererThreaded, DataType>(original, tag) {};
 
     virtual void redrawTree() override {
 
