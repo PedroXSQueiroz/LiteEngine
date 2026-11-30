@@ -49,7 +49,11 @@ void FilamentCameraAsset3dInstance::initializeTransform() {
     m_transform = std::make_unique<FilamentAsset3dTransform>(tm, m_entity);
 }
 
+// [D58; DV-55] Os acessores de estado verificam o acesso em Debug
+// (LITE_CHECK_ACCESS): afinidade e deleção.
+
 glm::mat4 FilamentCameraAsset3dInstance::getViewMatrix() const {
+    LITE_CHECK_ACCESS();
     // [R19] Na cópia, pelos campos (eye = posição do transform), sem a Filament.
     if (isCopy()) {
         return glm::lookAt(m_transform->getPosition(), m_target, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -68,6 +72,7 @@ glm::mat4 FilamentCameraAsset3dInstance::getViewMatrix() const {
 }
 
 glm::mat4 FilamentCameraAsset3dInstance::getProjectionMatrix() const {
+    LITE_CHECK_ACCESS();
     // [R19] Na cópia, pelos campos, sem a Filament.
     if (isCopy()) {
         return glm::perspective(glm::radians(m_fovDegrees), m_aspect, m_near, m_far);
@@ -86,6 +91,7 @@ glm::mat4 FilamentCameraAsset3dInstance::getProjectionMatrix() const {
 }
 
 float FilamentCameraAsset3dInstance::getFieldOfViewInRadians() const {
+    LITE_CHECK_ACCESS();
     // [R19] Na cópia, pelo campo, sem a Filament.
     if (isCopy()) {
         return glm::radians(m_fovDegrees);
@@ -98,6 +104,7 @@ float FilamentCameraAsset3dInstance::getFieldOfViewInRadians() const {
 }
 
 void FilamentCameraAsset3dInstance::lookAt(const glm::vec3& center) {
+    LITE_CHECK_ACCESS();
     // [DV-17] O original também guarda o alvo: o copy() lê daqui.
     m_target = center;
 
@@ -126,6 +133,7 @@ void FilamentCameraAsset3dInstance::setProjection(
     float near,
     float far
 ) {
+    LITE_CHECK_ACCESS();
     // [DV-17] O original também guarda a projeção: o copy() lê daqui.
     m_fovDegrees = fovDegrees;
     m_aspect = aspect;

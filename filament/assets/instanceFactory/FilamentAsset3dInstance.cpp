@@ -8,6 +8,7 @@
 namespace lite {
 
 void FilamentAsset3dInstance::setVisible(bool visible) {
+    LITE_CHECK_ACCESS();   // [D58; DV-55]
     m_visible = visible;
 
     // Propagate visibility to all children recursively

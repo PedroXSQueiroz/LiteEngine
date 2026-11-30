@@ -20,9 +20,10 @@ public:
     // Original.
     ViewportConfig(EngineThread* owner, int width, int height);
 
-    int getWidth() const { return m_width; }
-    int getHeight() const { return m_height; }
-    void setSize(int width, int height) { m_width = width; m_height = height; }   // na cópia: transitório até o commit
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    int getWidth() const { LITE_CHECK_ACCESS(); return m_width; }
+    int getHeight() const { LITE_CHECK_ACCESS(); return m_height; }
+    void setSize(int width, int height) { LITE_CHECK_ACCESS(); m_width = width; m_height = height; }   // na cópia: transitório até o commit
 
     // A cópia é sempre deste tipo, só com o tamanho (R9, R19).
     std::unique_ptr<EngineThreadBounded> copy() const override;

@@ -19,7 +19,9 @@ InputContext::InputContext(const InputContext& original, CopyTag tag)
     rebuildLookup();
 }
 
+// [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
 void InputContext::addBinding(std::unique_ptr<InputBinding> binding) {
+    LITE_CHECK_ACCESS();
     if (!binding) return;
     binding->m_context = this;
     m_bindings.push_back(std::move(binding));
@@ -27,6 +29,7 @@ void InputContext::addBinding(std::unique_ptr<InputBinding> binding) {
 }
 
 bool InputContext::removeBinding(int id) {
+    LITE_CHECK_ACCESS();
     const auto removed = std::erase_if(m_bindings, [id](const std::unique_ptr<InputBinding>& binding) {
         return binding->getId() == id;
     });
@@ -36,6 +39,7 @@ bool InputContext::removeBinding(int id) {
 }
 
 void InputContext::findBindings(INPUT_KEYS key, uint8_t heldModifiers, std::vector<InputBinding*>& out) const {
+    LITE_CHECK_ACCESS();
     // O bind casa se os modificadores dele estão pressionados: cada subconjunto
     // dos pressionados é uma chave da tabela.
     for (uint8_t modifiers = 0; modifiers <= (MODIFIER_CTRL | MODIFIER_SHIFT | MODIFIER_ALT); ++modifiers) {
@@ -46,6 +50,7 @@ void InputContext::findBindings(INPUT_KEYS key, uint8_t heldModifiers, std::vect
 }
 
 void InputContext::findBindings(INPUT_ANALOGS axis, uint8_t heldModifiers, std::vector<InputBinding*>& out) const {
+    LITE_CHECK_ACCESS();
     for (uint8_t modifiers = 0; modifiers <= (MODIFIER_CTRL | MODIFIER_SHIFT | MODIFIER_ALT); ++modifiers) {
         if ((modifiers & ~heldModifiers) != 0) continue;
         auto found = m_axisLookup.find(lookupKey(static_cast<uint16_t>(axis), modifiers));

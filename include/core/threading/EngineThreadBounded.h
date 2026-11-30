@@ -55,6 +55,14 @@ protected:
                                                                         // compartilha o flag [D57];
                                                                         // a afinidade é ajustada pelo flush
 
+    // [D58; DV-55] Debug: afinidade e deleção, inclusive nas cópias. Chamada
+    // pelo LITE_CHECK_ACCESS() nos acessores de estado das filhas. Uma cópia
+    // ainda sem afinidade (em montagem no copy() ou a cópia própria de um
+    // commit) só tem a deleção verificada (Pedro: "Subárvore, sem afinidade
+    // livre"). Sem isenção por enquanto: nenhum acessor tem a versão com
+    // FlushAccess (ver DESVIOS.md).
+    void checkAccess() const;
+
 private:
     friend class EngineThread;
     void markDeleted();                                  // liga o local e o compartilhado (só o flush chama)
@@ -66,5 +74,12 @@ private:
     std::shared_ptr<std::atomic<bool>> m_deletedShared;  // [D57]
     std::optional<Handle> m_original;                    // só nas cópias
 };
+
+// [D58] Só em Debug; usa o NDEBUG que o CMake já define na Release. Sem mudança no CMake.
+#ifndef NDEBUG
+  #define LITE_CHECK_ACCESS() this->checkAccess()
+#else
+  #define LITE_CHECK_ACCESS() ((void)0)
+#endif
 
 } // namespace lite

@@ -25,16 +25,17 @@ public:
                            const glm::vec3& direction, bool castShadows);
     ~DirectionalLightConfig() override;   // original: destrói a entidade da luz (render thread)
 
-    const glm::vec3& getColor() const { return m_color; }
-    float getIntensity() const { return m_intensity; }
-    const glm::vec3& getDirection() const { return m_direction; }
-    bool getCastShadows() const { return m_castShadows; }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    const glm::vec3& getColor() const { LITE_CHECK_ACCESS(); return m_color; }
+    float getIntensity() const { LITE_CHECK_ACCESS(); return m_intensity; }
+    const glm::vec3& getDirection() const { LITE_CHECK_ACCESS(); return m_direction; }
+    bool getCastShadows() const { LITE_CHECK_ACCESS(); return m_castShadows; }
 
     // Na cópia: transitórios até o commit.
-    void setColor(const glm::vec3& color) { m_color = color; }
-    void setIntensity(float intensity) { m_intensity = intensity; }
-    void setDirection(const glm::vec3& direction) { m_direction = direction; }
-    void setCastShadows(bool castShadows) { m_castShadows = castShadows; }
+    void setColor(const glm::vec3& color) { LITE_CHECK_ACCESS(); m_color = color; }
+    void setIntensity(float intensity) { LITE_CHECK_ACCESS(); m_intensity = intensity; }
+    void setDirection(const glm::vec3& direction) { LITE_CHECK_ACCESS(); m_direction = direction; }
+    void setCastShadows(bool castShadows) { LITE_CHECK_ACCESS(); m_castShadows = castShadows; }
 
     std::unique_ptr<EngineThreadBounded> copy() const override;
     void applyChanges(const EngineThreadBounded& src, const FlushAccess&) override;

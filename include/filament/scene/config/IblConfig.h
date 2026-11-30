@@ -24,10 +24,11 @@ public:
               std::string path, float intensity);
     ~IblConfig() override = default;   // original: o FilamentIBL libera os recursos dele (render thread)
 
-    const std::string& getPath() const { return m_path; }
-    float getIntensity() const { return m_intensity; }
-    void setPath(std::string path) { m_path = std::move(path); }   // na cópia: transitório até o commit
-    void setIntensity(float intensity) { m_intensity = intensity; }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    const std::string& getPath() const { LITE_CHECK_ACCESS(); return m_path; }
+    float getIntensity() const { LITE_CHECK_ACCESS(); return m_intensity; }
+    void setPath(std::string path) { LITE_CHECK_ACCESS(); m_path = std::move(path); }   // na cópia: transitório até o commit
+    void setIntensity(float intensity) { LITE_CHECK_ACCESS(); m_intensity = intensity; }
 
     std::unique_ptr<EngineThreadBounded> copy() const override;
     void applyChanges(const EngineThreadBounded& src, const FlushAccess&) override;

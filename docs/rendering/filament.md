@@ -22,7 +22,12 @@ Esta tabela é o contrato do módulo. Toda classe daqui ou **implementa uma inte
 | `lite::ObjectSelectorSystem<S,T>` (→ `SceneScopeSystem`) | `lite::FilamentObjectSelectorSystem` (só fixa `<FilamentScene, FilamentAsset3dTransform>`) | — | `include/filament/editor/FilamentObjectSelectorSystem.h` (header-only) |
 | `lite::GizmoSystem<S,T>` (→ `SceneScopeSystem`) | `lite::FilamentGizmoSystem` (fixa `<FilamentOverlayScene, FilamentAsset3dTransform>`) | — | `include/filament/editor/FilamentGizmoSystem.h` + `filament/editor/FilamentGizmoSystem.cpp` |
 | `lite::TransformUtils<T>::build()` (especialização) | `TransformUtils<FilamentAsset3dTransform>::build()` | — | `filament/utils/FilamentTransformUtils.cpp` |
-| `lite::SceneRenderer<S, C>` | `lite::FilamentSceneRenderer` (= `SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>`) | consome `SceneConcept` + `CameraConcept` | `include/filament/scene/FilamentSceneRenderer.h` + `filament/scene/FilamentSceneRenderer.cpp` |
+| `lite::SceneRenderer<S>` (→ `ManagedEngineThread`) | `lite::FilamentSceneRenderer` (= `SceneRenderer<FilamentScene>`) | consome `SceneConcept` | `include/filament/scene/FilamentSceneRenderer.h` + `filament/scene/FilamentSceneRenderer.cpp` |
+| `lite::ViewportConfig` (→ `EngineThreadBounded`) | `lite::FilamentViewportConfig` (aplica viewport + projeção) | — | `include/filament/scene/config/FilamentViewportConfig.h` + `filament/scene/config/FilamentViewportConfig.cpp` |
+| — (objetos do renderer, → `EngineThreadBounded`) | `lite::IblConfig`, `lite::DirectionalLightConfig` (o `setIBL` e o `addDirectionalLight` de antes) | — | `include/filament/scene/config/` + `filament/scene/config/` |
+| — (superfície da UI, → `EngineThreadBounded`) | `lite::UISurface` (textura, quad, material e view da UI) | — | `include/filament/ui/UISurface.h` + `filament/ui/UISurface.cpp` |
+| — (transform das cópias) | `lite::TransientTransform` (nunca toca o `TransformManager`) | — | `include/filament/data/assets/TransientTransform.h` (header-only) |
+| — (tradução de input) | `lite::SdlInputTranslator` (o único lugar com tipos do SDL) | — | `include/filament/view/SDL/SdlInputTranslator.h` + `filament/view/SDL/SdlInputTranslator.cpp` |
 | `lite::MPBRLitMaterialInstance` (→ `MaterialInstance`) | `lite::FilamentMPBRLitMaterialInstance` | — | `include/filament/data/assets/FilamentMPBRLitMaterialInstance.h` + `filament/data/assets/FilamentMPBRLitMaterialInstance.cpp` |
 | `lite::View` | `lite::SDLFilamentView` | — | `include/filament/view/SDL/SDLFilamentView.h` (header-only) |
 | `lite::EditorSceneConfigurer<7>` (→ `SceneConfigurer<S>`) | `lite::FilamentEditorSceneConfigurer` | — | `include/filament/editor/FilamentEditorSceneConfigurer.h` (header-only) |
@@ -31,51 +36,59 @@ Esta tabela é o contrato do módulo. Toda classe daqui ou **implementa uma inte
 
 Em todo o módulo, a fronteira de tipos é: **GLM na assinatura (lado core), tipos `filament::math` só internamente** — conversões `toFilament()` privadas no factory.
 
-## 2. `FilamentSceneRenderer` — implementa `lite::SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>`
+## 2. `FilamentSceneRenderer` — implementa `lite::SceneRenderer<FilamentScene>`
 
-É a implementação Filament do facade abstrato **`lite::SceneRenderer<SceneType, CameraType>`** ([core.md §4.9](../core.md)), que esconde da `main` tudo do Filament: engine, swapchain, render thread, câmera e o ciclo de vida da `FilamentScene`. Desde 2026-09 a base tem **dois** parâmetros (constrainados por `SceneConcept` e `CameraConcept`), e `getCurrentCamera()` subiu para o contrato do core — aqui ele é só um `override` inline que devolve `m_camera.get()`. Motivação e alternativas descartadas documentadas em `create_sceneRenderer.txt` (opção **B2** implementada: render loop independente, sem sync por frame).
+É a implementação Filament do facade abstrato **`lite::SceneRenderer<SceneType>`** ([core.md §4.9](../core.md)) e, desde 2026-11, a **render thread** do modelo de threads donas ([ARCHITECTURE.md §4](../ARCHITECTURE.md)): uma `ManagedEngineThread`. É dona do `filament::Engine`, da swapchain, da `FilamentScene` e dos objetos dela, da cena de overlay (e das peças do gizmo), da câmera e dos **objetos do renderer** (configs, `HighlightSet`, `UISurface`). Todo trabalho de GPU acontece aqui; **não existe `postCommand`**.
 
-**Divisão de responsabilidades com a base**: a base (core) fornece a render thread, a fila de comandos, o handshake `waitReady/start/stop`, o estado pendente de câmera e o **esqueleto do loop**; esta classe fornece apenas as fases virtuais — todas executando na render thread:
+**Divisão de responsabilidades com a base**: a base fornece a thread, o laço (`flush` → `update` → 1 ms), o handshake `launch/waitReady/start/stop` e os comandos; esta classe fornece as fases virtuais — todas executando na render thread:
 
-| Hook da base | Implementação Filament |
+| Fase | Implementação Filament |
 |---|---|
-| `setup() → bool` | engine (VULKAN→OPENGL fallback) + `FilamentUtils::setEngine`; swapchain; `FilamentScene` (injetando factory + UI renderer); **`uiRenderer->createFilamentResources()`** (recursos GPU da UI, na thread do Engine); câmera; view (projeção 45°, near 0.1, far 2000). `false` em falha → base pula direto para `cleanup()` |
-| `renderFrame(dt)` | `takePendingCamera` → aplica na `FilamentCameraAsset3dInstance`; `m_scene->update(dt)` (o ciclo de frame da Scene) |
-| `cleanup()` | `uiRenderer->stop()`, destrói scene/câmera/luz/renderer/view/scene-Filament/swapchain e o engine; zera `FilamentUtils`. Tolerante a setup parcial (guards de nullptr) |
+| `setup() → bool` | engine (VULKAN→OPENGL fallback) + `FilamentUtils::setEngine`; swapchain no **handle nativo publicado pela `ViewThread`** (DV-48); `FilamentScene` (factory + a UI emprestada); câmera; view (viewport e projeção 45°, near 0.1, far 2000, com o tamanho da `ViewThread`); a cena de overlay e a view dela. `false` em falha → a base pula direto para `cleanup()` |
+| tarefas de setup (do configurer) | carregar o `default_scene.le`; criar `IblConfig`, `DirectionalLightConfig`, `ViewportConfig`, `HighlightSet` e `UISurface`; completar o wireframe (DV-49) |
+| `update(dt)` | o frame: os 6 hooks dos systems da thread intercalados com as fases da Scene, o render do overlay e o da UI (ordem em [core.md §4.9](../core.md)) |
+| `finalizeDeletion(ids)` | passo 2 do flush: cada id marcado no flush anterior vai para a Scene dona (`getOwnerScene()`), que libera a GPU e faz o `erase` (D69) |
+| `cleanup()` | `destroySystems()` (o wireframe morre aqui, antes do Engine); os objetos do renderer; a cena de overlay, a view e a `filament::Scene` dela; a scene, a câmera, o renderer, a view, a `filament::Scene` e a swapchain; o engine; zera `FilamentUtils`. Tolerante a setup parcial. O `stop()` da UI saiu daqui: a descida é da `main` (DV-54) |
 
-**Por que a thread affinity manda no desenho**: o Filament exige que toda chamada ao `filament::Engine` venha da thread que o criou. Logo o engine é criado *dentro* de `setup()` (render thread), e todo trabalho GPU externo entra via fila de comandos da base.
+**Por que a thread affinity manda no desenho**: o Filament exige que toda chamada ao `filament::Engine` venha da thread que o criou. Logo o engine é criado *dentro* de `setup()` (render thread), e o que precisa de GPU fica em objetos do renderer, alterados por cópia + commit: o `applyChanges` deles roda no flush, na render thread.
 
-**Contrato de construção/destruição** (imposto pela base, ver comentário `THREADING` em `SceneRenderer.h`): o construtor desta classe chama `launchRenderThread()` como **última instrução** (virtuais só podem ser despachados com o objeto completo) e o destrutor chama `stop()` (o join precisa completar antes da parte derivada ser destruída).
+**Contrato de construção/destruição** (imposto pela base, ver comentário `THREADING` em `SceneRenderer.h`): o construtor **não** lança a thread — quem chama `launch()` é a `main` — e o destrutor chama `stop()` (o join precisa completar antes da parte derivada ser destruída).
 
 ### Ciclo de vida
 
 ```cpp
-lite::View* view = new SDLFilamentView(w, h);   // SDL_Init + janela ficam AQUI (2026-08-31)
-view->Init();
-glm::vec2 dim = view->getDimensions();           // tamanho REAL, não os literais
-
-FilamentSceneRenderer renderer(view, dim.x, dim.y); // spawna a render thread
-renderer.waitReady();      // bloqueia até engine/scene/camera existirem (promise/future)
-// ... setup via postCommand/setIBL/addDirectionalLight; addSystem na Scene ...
-renderer.start();          // libera o loop de frames (atomic m_started)
-// ... aplicação roda ...
-// ~FilamentSceneRenderer() → stop(): m_running=false, join; cleanup GPU roda NA render thread
+ViewThread viewThread(std::make_unique<SDLFilamentView>(w, h));  // a janela nasce no setup DELA
+auto ui = std::make_unique<CEF_Filament_UIRendererThreaded>(w, h);
+FilamentSceneRenderer renderer(&viewThread, ui.get());           // não lança
+// ... configurer->configure(...): addSystem / addSetupTask, com nenhuma thread ativa ...
+viewThread.launch(); viewThread.waitReady();   // handle nativo + tamanho REAL publicados
+renderer.launch();   renderer.waitReady();     // setup + tarefas de setup; o pré-início já faz flush
+// ... SceneThread e UI sobem; depois start() em view, render e scene ...
+renderer.stop();     // na descida, depois da UI e da SceneThread: flush final, cleanup na render thread
 ```
 
-Nota: é em `setup()` que o módulo de UI é instanciado (a `FilamentScene` recebe o `CEF_Filament_UIRendererThreaded` — ver [ui/cef.md](../ui/cef.md)); o `start()` da UI, chamado pela main, não toca GPU ([ui/cef.md §3](../ui/cef.md)).
+Nota: a UI chega **emprestada** no construtor (a dona é a `main`, DV-44), e a `FilamentScene` também a recebe assim. Os recursos GPU da UI são do `UISurface`, criado pela tarefa de setup ([ui/cef.md §4](../ui/cef.md)).
 
-### API pública (todas thread-safe)
+### API pública
 
-| Método | Origem | Mecanismo |
-|---|---|---|
-| `waitReady()` / `start()` / `stop()` | herdado da base | promise/future + atomics |
-| `getScene() → FilamentScene*` | herdado da base | ponteiro estável após `waitReady()` (nulo se setup falhou) |
-| `setCameraState(eye, target)` | herdado da base | struct pendente + mutex; consumida 1×/frame via `takePendingCamera` (última escrita vence) |
-| `postCommand(std::function<void()>)` | herdado da base | fila + mutex; drenada em batch a cada frame — **é o jeito canônico de rodar qualquer coisa que toque GPU** |
-| `getCurrentCamera() → FilamentCameraAsset3dInstance*` | **override do contrato da base** (desde 2026-09) | ponteiro estável após `waitReady()` (câmera criada no `setup()`). **Caveat**: os dados por trás (TransformManager/`filament::Camera`) são escritos pela render thread a cada frame — leituras de outra thread (ex.: picking na main) são race conhecido; o refino planejado é rotear o uso via `postCommand` |
-| `setIBL(path, intensity)` | override daqui | vira comando: cria `FilamentIBL` e ajusta intensidade |
-| `addDirectionalLight(color, intensity, dir, shadows)` | override daqui | vira comando: `LightManager::Builder(SUN)` |
-| `resize(w, h)` | override daqui | vira comando: viewport + reprojeção da câmera |
+| Método | Mecanismo |
+|---|---|
+| `launch()` / `waitReady()` / `start()` / `stop()` | herdados da `ManagedEngineThread` |
+| `getScene() → FilamentScene*` | herdado da base; ponteiro estável depois do `waitReady()` (nulo se o setup falhou) |
+| `getOverlayScene() → FilamentOverlayScene*` | a cena de overlay genérica (DV-30); o gizmo cria e busca nela por comando (`create`/`find`) |
+| `createIblConfig` / `createDirectionalLightConfig` / `createViewportConfig` / `createHighlightSet` / `createUISurface` | criam os originais (o renderer é o dono e os destrói no `cleanup`). **Só na render thread**: são chamados pelas tarefas de setup |
+| comandos da `EngineThread` (`enqueue`, `invoke`...) | qualquer `EngineThread` pode mandar; os finds de outras threads trazem cópias dos objetos daqui |
+
+Saíram (D34, D38, DV-54): `setCameraState`, `postCommand`, `getCurrentCamera`, `setIBL`, `addDirectionalLight` e `resize`.
+
+### Objetos do renderer (2026-11)
+
+Originais do renderer, criados na tarefa de setup dele; as outras threads os alteram por cópia + commit, e o `applyChanges` de cada um reproduz o que o método antigo fazia (D38), comparando antes (D37):
+- **`IblConfig`** (caminho + intensidade): recarrega o `FilamentIBL` quando o caminho muda e ajusta a intensidade (o `setIBL` de antes).
+- **`DirectionalLightConfig`** (cor, intensidade, direção, sombras): cria a luz `SUN` e atualiza cada valor (o `addDirectionalLight`).
+- **`FilamentViewportConfig`** (deriva do `ViewportConfig` do core): aplica o viewport da view e a projeção da câmera (o `resize`). O valor inicial é o tamanho publicado pela `ViewThread`, que comita o resize da janela numa cópia; o selector e o gizmo leem o tamanho de cópias próprias.
+- **`HighlightSet`** (core): os ids destacados; a seleção escreve na cópia e comita, e o wireframe reage (§8).
+- **`UISurface`**: textura, quad, material e view da UI. O `applyChanges` troca o ponteiro do frame e marca sujo; o `update` faz **um** upload por frame (o callback do descriptor solta o frame) e desenha a UI por cima da cena. A cópia, da UI, só carrega o ponteiro do frame ([ui/cef.md §4](../ui/cef.md)).
 
 ## 3. `FilamentScene` — amarração `Scene` + Filament
 
@@ -89,16 +102,17 @@ class FilamentScene : public lite::Scene<
     lite::CEF_Filament_UIRendererThreaded>  // UIRendererConcept
 ```
 
-Guarda ponteiros crus (não-donos — o dono é o `FilamentSceneRenderer`) para `filament::Renderer/Scene/View/SwapChain` e implementa os **3 hooks virtuais do ciclo de frame** da `Scene`:
+Guarda ponteiros crus (não-donos — o dono é o `FilamentSceneRenderer`) para `filament::Renderer/Scene/View/SwapChain` e implementa as **fases de render** da `Scene`, que o `update` do renderer chama (2026-11):
 
-| Hook do core | Implementação |
+| Fase do core | Implementação |
 |---|---|
 | `prepareRender()` | `renderer->beginFrame(swapChain)` (retorno `false` pula o frame — comportamento previsto pelo core) |
 | `renderScene()` | `renderer->render(view)` (a view 3D) |
-| `renderUI()` | `getCurrentUI()->render(m_filamentRenderer)` — compõe a UI por cima, dentro do frame aberto |
-| `finishRender()` | `renderer->endFrame()` **e** `m_asset3dFactory->flushDeletedFilament3dAssets()` — a deleção GPU adiada acontece aqui, pós-frame, na render thread |
+| `finishRender()` | `renderer->endFrame()` |
 
-Acessores Filament-specific (`getFilamentRenderer/Scene/View`) existem para os pontos ainda não abstraídos (ex.: construção do wireframe na main). Nota: este header inclui `CEF_Filament_UIRendererThreaded.h`, criando a única dependência rendering→UI do módulo — é a classe de amarração, não o padrão a seguir.
+Saíram em 2026-11: o `renderUI()` (a UI é desenhada pelo `UISurface`, chamado pelo renderer) e o flush de deleções do `finishRender()` (a deleção é do flush da thread, §6). A thread dona da Scene é o renderer (D68), e a UI chega emprestada.
+
+Acessores Filament-specific (`getFilamentRenderer/Scene/View`) existem para os pontos ainda não abstraídos (ex.: o wireframe recebe a `filament::Scene` na tarefa de setup do renderer). Nota: este header inclui `CEF_Filament_UIRendererThreaded.h`, criando a única dependência rendering→UI do módulo — é a classe de amarração, não o padrão a seguir.
 
 ## 4. `FilamentAsset3dTransform` — implementa `Asset3dTransform`
 
@@ -134,7 +148,7 @@ Ou seja, a árvore de `Asset3dInstance` (lado `lite`) e a árvore de transforms 
 - não há evento/callback de "meu pai mudou": quem depende de world (picking via `getWorldMatrix`, bounds agregados, wireframe) simplesmente lê de novo no frame seguinte e enxerga o valor novo;
 - **quem cacheia world precisa invalidar por conta própria.** O `FilamentWireframeSystem` copia o world transform do mesh para a entity do wireframe a cada frame (`update()` no hook `preRenderScene`) exatamente por isso.
 
-**Bounding boxes não são afetados**: `getBoundingBox()` do mesh é em **espaço local** (cache lazy sobre `cpuPositions`), então mover/rotacionar/escalar não invalida nada — o picking transforma o raio para o espaço local do mesh usando `inverse(getWorldMatrix())` a cada consulta.
+**Bounding boxes não são afetados**: `getBoundingBox()` do mesh é em **espaço local** (cache lazy sobre as posições CPU), então mover/rotacionar/escalar não invalida nada — o picking transforma o raio para o espaço local do mesh usando `inverse(getWorldMatrix())` a cada consulta.
 
 ### 4.2 Armadilhas de `modifyComponent` (decompose/recompose)
 
@@ -159,7 +173,7 @@ Quem precisa preservar a matriz exata (ou evitar o decompose de vez) deve usar `
 
 ### 4.3 Local × world: só a raiz pode tratar os dois como iguais
 
-Historicamente todos os setters eram **locais** (relativos ao pai): `getPosition()` devolve `m[3]` da **matriz local** e o único acesso a world era `getWorldMatrix()`. Isso incomoda em **sub-nós** (o que o picking devolve com `deepIds=true`), onde local ≠ world:
+Historicamente todos os setters eram **locais** (relativos ao pai): `getPosition()` devolve `m[3]` da **matriz local** e o único acesso a world era `getWorldMatrix()`. Isso incomoda em **sub-nós** (o que o picking devolve), onde local ≠ world:
 
 - **Raiz de asset** (criada com `transformManager.create(rootEntity)`, sem pai): local == world. Escrever `setPosition(p)` põe o nó em `p` no mundo.
 - **Sub-nó** (mesh ou intermediário): local ≠ world. O caso concreto que expôs a lacuna é o **posicionamento do gizmo**: `ObjectSelectorSystem::getSelectionMedianPoint()` somava `getPosition()` (local) dos selecionados, então o gizmo ficava preso em 0,0,0 mesmo com o objeto já deslocado. Hoje ele lê em world (`getPosition(true)`) e delega a média a `MathUtils::centroid` ([core.md §4.17](../core.md)); o gizmo usa o mesmo cálculo para congelar o pivô do drag, e escreve o resultado por `setWorldMatrix` — que desde 2026-09-20 é parte do contrato base e, aqui, cai na conversão world→local descrita abaixo.
@@ -215,21 +229,25 @@ Nó raiz ou intermediário. Além do contrato do core:
 - `getEntity()` — a `utils::Entity` do nó (base da hierarquia de transform no TransformManager);
 - `materialInstances : vector<filament::MaterialInstance*>` — instâncias de material **compartilhadas pela árvore**; a raiz é dona (destruídas pelo factory no flush). ⚠️ São as do **Filament**, não as `lite::MaterialInstance` criadas em 2026-08-10 (§11): o wrapper agnóstico existe, mas o nó ainda guarda o tipo concreto. *TODO no código: mover para um serviço de Materiais*;
 - `textures : vector<Texture*>` — referências ao cache do factory (**não-dono**). *TODO: serviço de Assets*;
-- `markAsDeleted()` / `isDeleted()` — flag do fluxo de deleção adiada (consultada por `Scene::find` para limpezas pós-deleção, ex.: wireframes);
-- `setVisible(bool)` override — mostra/esconde os renderables da subárvore.
+- `isDeleted()` — vem da `EngineThreadBounded` (2026-11): o flush marca a raiz e a subárvore, e as cópias compartilham o flag (D57);
+- `setVisible(bool)` override — mostra/esconde os renderables da subárvore;
+- **`copy()` / `applyChanges(cópia)`** (2026-11): a cópia é profunda (o `TransientTransform` e os filhos copiados, ligados pelo `setParent`, DV-15); nela, a entidade é só um número (R19), e os materiais e as texturas não vão. O `applyChanges` aplica o pai (o id dele viaja como dado, DV-31), o nome, o local e o visível, comparando antes.
 
 ### `FilamentMeshAsset3dInstance` — implementa `MeshAsset3dInstance<FilamentAsset3dTransform>`
-Recursos GPU de um mesh: `vertexBuffer`, `indexBuffer`, `materialInstance` (aponta para os compartilhados da raiz), entity própria + `initializeTransform(entity)` (liga o transform wrapper após criar o renderable). **Mantém cópia CPU da geometria** (`cpuPositions/cpuNormals/cpuIndices`, bounds) consumida pelo `FilamentWireframeSystem` e pelos **contratos de geometria da base** (`getVertex/getIndex/getBoundingBox` — picking do `ObjectSelectorSystem`). Overrides de geometria: `getVertex()` devolve `cpuPositions`; `getIndex()` converte `cpuIndices` (uint32→int64); `getUVS()` retorna **vazio** (não há `cpuUvs` — decisão pendente); bounding box com **cache lazy** (`m_boundsSet`: `getBoundingBox()` chama `calcBoundingBox()` sobre `cpuPositions` na 1ª chamada; `setBoundingBox()` sobrescreve e marca a flag). Expõe `getEngine()/getScene()` para sistemas que precisam operar sobre ele.
+Recursos GPU de um mesh: `vertexBuffer`, `indexBuffer`, `materialInstance` (aponta para os compartilhados da raiz), entity própria + `initializeTransform(entity)` (liga o transform wrapper após criar o renderable). **Mantém cópia CPU da geometria**, privada desde 2026-11 (`m_positions/m_normals/m_indices`, preenchida pela factory com `setGeometry`, DV-19), consumida pelo `FilamentWireframeSystem` e pelos **contratos de geometria da base** (`getVertex/getIndex/getBoundingBox` — picking do `ObjectSelectorSystem`). Overrides de geometria: `getVertex()` devolve as posições (por valor); `getIndex()` converte os índices (uint32→int64); `getUVS()` retorna **vazio** (não há UVs CPU-side — decisão pendente); bounding box com **cache lazy** (`m_boundsSet`: `getBoundingBox()` chama `calcBoundingBox()` sobre as posições na 1ª chamada; `setBoundingBox()` sobrescreve e marca a flag). Expõe `getEngine()/getScene()` para sistemas que precisam operar sobre ele. **Na cópia** (2026-11): a geometria é copiada inteira (D56 — não é ótimo; o TODO aponta para o futuro `Asset3dDataManager`, P22), e o `setVisible` só grava o campo: quem chama o `setLayerMask` é o `applyChanges` do original.
 
 ### `FilamentCameraAsset3dInstance` — implementa `CameraAsset3dInstance<FilamentAsset3dTransform>`
-Envolve `filament::Camera` + entity própria. Implementa o contrato puro do core: `getViewMatrix/getProjectionMatrix/lookAt(center)/setProjection(fov, aspect, near, far)`. O eye do `lookAt` vem do transform (setado via `getTransform()->setPosition`, como faz o `FilamentSceneRenderer` ao aplicar `setCameraState`).
+Envolve `filament::Camera` + entity própria. Implementa o contrato puro do core: `getViewMatrix/getProjectionMatrix/lookAt(center)/setProjection(fov, aspect, near, far)`. O eye do `lookAt` vem do transform. Desde 2026-11 o original também guarda o alvo e a projeção (DV-17), e a cópia os carrega: nela, `lookAt`/`setProjection` só gravam os campos, e as matrizes e o FOV saem deles (glm). A navegação escreve na cópia (o local inteiro e o alvo) e comita; o `applyChanges` do original refaz o `lookAt`/`setProjection` da Filament.
+
+### `TransientTransform` — o transform das cópias
+`include/filament/data/assets/TransientTransform.h` (2026-11, D50): sobrescreve todos os getters e setters de `FilamentAsset3dTransform` sobre um local próprio e o mundo do pai, e **nunca toca o `TransformManager`**. Abaixo do topo da cópia, o encadeamento passa pelo `setParent` dos transitórios.
 
 ## 6. `FilamentInstanceFactory` — implementa `Asset3dInstanceFactory<FilamentAsset3dInstance, FilamentAsset3dTransform>`
 
 O coração da instanciação GPU. Tipos associados exigidos pelo concept: `AssetType = FilamentAsset3dInstance`, `TransformType = FilamentAsset3dTransform`.
 
-### `instantiateAsset(rootNode, transform, materials)` — contrato do core
-Executa **na render thread** (chamado por `Scene::instantiate()` dentro de `update`). Desde 2026-08-10 `materials` é `const vector<unique_ptr<MaterialData>>&` (base polimórfica — [core.md §3.1](../core.md)):
+### `instantiateAsset(rootNode, transform, materials, ownerThread, rootId)` — contrato do core
+Executa **na render thread**: desde 2026-11, é chamado pelo `CreateCommand` da Scene, no passo 3 do flush, e registra todos os nós na thread dona, com a raiz no id que o `create()` já devolveu (D51). Desde 2026-08-10 `materials` é `const vector<unique_ptr<MaterialData>>&` (base polimórfica — [core.md §3.1](../core.md)):
 1. Cria entity raiz + transform no TransformManager; `transform.of(rootEntity)`.
 2. Cria `filament::MaterialInstance` para cada `MaterialData` (mapa **nome → instância**; a raiz guarda todos em `materialInstances`). `createMaterialInstance` faz **`dynamic_cast` para `MPBRLitMaterialData`**, porque o material base é o `lit.filamat` (modelo MPBR lit) e só essa filha carrega os fatores PBR; material de outro modelo cai nos defaults do material base, com aviso em `cerr`.
 3. `processNode` recursivo sobre a árvore de `Asset3dData` — a travessia do lado **instância** usa `dynamic_cast` sobre `Node*`, já que a hierarquia passou a ser de `lite::Node` (2026-08-12):
@@ -239,12 +257,10 @@ Executa **na render thread** (chamado por `Scene::instantiate()` dentro de `upda
 4. Material base: `lit.filamat` carregado no construtor (**path hardcoded** `D:/Workspace/LiteEngine/core/resources/filament/materials/lit.filamat`). Parâmetros setados por material: `baseColorFactor/metallicFactor/roughnessFactor/emissiveFactor` + samplers `baseColorMap/normalMap/metallicRoughnessMap/occlusionMap/emissiveMap`.
 5. Texturas: cache por path (`m_textureCache`), decodificadas com `image::ImageDecoder` do Filament (sRGB ou linear conforme `TextureInfo::sRGB`). O cache é do factory e vive até `cleanup()` (destrutor).
 
-### `destroyAsset(instance)` — contrato do core (deleção em DUAS fases)
-**Fase 1 (qualquer thread, via `Scene::destroy`)**: apenas `markAsDeleted()` + push em `m_deleted3dInstances`. Retorna `true` sem tocar GPU.
+### `destroyAsset(instance)` — contrato do core (deleção em DUAS passadas do flush, 2026-11)
+**Passada 1**: o `destroy()` da Scene é comando (de qualquer thread); o flush do renderer marca a raiz e a subárvore (passo 4). Durante o update seguinte, os systems veem a marca: o wireframe limpa pelos `markedForDeletion()`, e a seleção solta as cópias com `isDeleted()`.
 
-**Fase 2 — `flushDeletedFilament3dAssets()`** (método Filament-specific, **fora do contrato do core**): chamado por `FilamentScene::finishRender()` após `endFrame()`, na render thread. Para cada instância enfileirada, `destroyFilament3dAsset`: percorre a árvore bottom-up destruindo (meshes: remove da cena, destrói VB/IB, transform e entity; nós: transform e entity) e por fim destrói os `MaterialInstance` compartilhados da raiz.
-
-**Atenção**: o flush **não** remove a entrada de `Scene::m_3dInstances` (o `erase` na Scene está comentado) — a memória CPU da instância permanece, marcada como deleted. Ver dívidas em [ARCHITECTURE.md §5](../ARCHITECTURE.md).
+**Passada 2**: no flush seguinte (passo 2), o `FilamentSceneRenderer::finalizeDeletion` roteia cada id para a Scene dona (`getOwnerScene()`), e o `Scene::finalizeDeletion` chama o `destroyAsset`, que libera a GPU **na hora**: percorre a árvore bottom-up (meshes: remove da cena, destrói VB/IB, transform e entity; nós: transform e entity) e por fim destrói os `MaterialInstance` compartilhados da raiz. Depois, a Scene faz o `erase` do mapa, e os destrutores desregistram a subárvore. Saíram o `m_deleted3dInstances` e o `flushDeletedFilament3dAssets`.
 
 ## 7. `FilamentIBL` — implementa `lite::IBL`
 
@@ -253,7 +269,7 @@ Contrato do core: `bool load(const std::string& path)`. Detecta o formato e dele
 - `loadFromKtx` — par `<prefix>_ibl.ktx` / `<prefix>_skybox.ktx`;
 - `loadFromDirectory` — diretório com faces do cubemap (ex.: os IBLs de sample do Filament, como `lightroom_14b` usado na main).
 
-Cria `IndirectLight` + `Skybox` na `filament::Scene`, com suporte a spherical harmonics (`getSphericalHarmonics`). Getters Filament-specific para uso avançado (`getIndirectLight/getSkybox/getFogTexture`). Destrutor libera texturas/luz/skybox. Instanciado pelo `FilamentSceneRenderer::setIBL` (na render thread, via comando).
+Cria `IndirectLight` + `Skybox` na `filament::Scene`, com suporte a spherical harmonics (`getSphericalHarmonics`). Getters Filament-specific para uso avançado (`getIndirectLight/getSkybox/getFogTexture`). Destrutor libera texturas/luz/skybox. Instanciado pelo `IblConfig` (2026-11), criado na tarefa de setup do renderer; o `applyChanges` dele recarrega o IBL quando o caminho muda (§2).
 
 ## 8. `FilamentWireframeSystem` — implementa `WireframeSystem<FilamentMeshAsset3dInstance>`
 
@@ -261,32 +277,34 @@ Sistema de editor (overlay wireframe). Cadeia de herança completa: `SceneScopeS
 
 | Fase | O que faz |
 |---|---|
-| `onFrameBegin(dt)` | `ensureGpuResources()` (materialização preguiçosa do material — 1ª execução) e **auto-track**: varre os assets vivos da cena (`find(!isDeleted)`) e registra meshes ainda não rastreados; rebuild único por frame |
+| `onFrameBegin(dt)` | `ensureGpuResources()` (materialização preguiçosa do material — 1ª execução) e a **reação ao `HighlightSet`** (2026-11, D46): resolve cada id para o original (`findObject`), cria o wireframe dos meshes que entraram no conjunto e remove o dos que saíram. O auto-track continua comentado |
 | `preRenderScene(dt)` | herdado da base: `update()` sincroniza transforms das entidades wireframe com os meshes fonte |
-| `onFrameEnd(dt)` | varre assets `isDeleted()` e remove seus wireframes (roda após o flush de deleções GPU — as entidades wireframe têm buffers próprios) |
+| `onFrameEnd(dt)` | remove os wireframes dos meshes marcados para deleção (`markedForDeletion()`, a subárvore incluída, D53) — as entidades wireframe têm buffers próprios |
 
-**Configuração é 100% main-thread** (só dados): construtor, `initialize(w,h)`, `setMaterialPath(path)` (guarda a string; o load GPU acontece no primeiro hook, na render thread), `setWireframeColor/Width` (guardam; aplicados ao material quando ele existir), `attachTo(FilamentScene*)` (liga o sistema à cena que ele observa) e `addSystem` **antes** do `start()`. `loadMaterial(path)` continua público, mas só pode ser chamado na render thread.
+**Configuração em dois tempos** (2026-11, DV-49): o configurer o cria no `configure` (na `main`, antes de qualquer launch), ainda sem o Engine e sem a cena — `FilamentWireframeSystem(nullptr, nullptr)`, `setMaterialPath(path)` (guarda a string; o load GPU acontece no primeiro hook, na render thread) e `setWireframeColor/Width` — e faz o `addSystem` no renderer. A tarefa de setup do renderer o completa: `setEngine`, `setFilamentScene`, `initialize(w,h)` (com o tamanho da `ViewThread`), `attachTo(FilamentScene*)` e `setHighlightSet` (o original). `loadMaterial(path)` continua público, mas só pode ser chamado na render thread.
 
-**Técnica**: para cada mesh rastreado cria uma **entidade duplicada** (`WireframeEntity`) com vértices expandidos por triângulo — cada triângulo ganha 3 vértices únicos com coordenadas baricêntricas `(1,0,0),(0,1,0),(0,0,1)` no atributo COLOR — e o material desenha só as arestas (distância baricêntrica). Usa a geometria CPU mantida pelo `FilamentMeshAsset3dInstance` (`cpuPositions/cpuIndices`).
+**Técnica**: para cada mesh rastreado cria uma **entidade duplicada** (`WireframeEntity`) com vértices expandidos por triângulo — cada triângulo ganha 3 vértices únicos com coordenadas baricêntricas `(1,0,0),(0,1,0),(0,0,1)` no atributo COLOR — e o material desenha só as arestas (distância baricêntrica). Usa a geometria CPU mantida pelo `FilamentMeshAsset3dInstance`, pelos getters `getVertex/getIndex` (que copiam).
 
-**Teardown** — ⚠️ **mudou e hoje está sem solução** (2026-09-19). O destrutor destrói recursos GPU, logo precisa rodar **na render thread**. O padrão antigo era `postCommand([&]{ scene->removeSystem(ws.get()); ws.reset(); })` seguido de `sceneRenderer.stop()`, apoiado no fato de a `main` ser dona do `unique_ptr`. Com a `Scene` virando **dona dos systems** ([core.md §4.8](../core.md)), esse bloco foi **comentado na `main`** e nada o substituiu: o destrutor passou a rodar quando a `Scene` morre, sem garantia de thread. Vale igual para o `FilamentGizmoSystem` (§9).
+**Teardown** (resolvido em 2026-11): o destrutor destrói recursos GPU, e o system morre no `cleanup()` do renderer (`destroySystems()`, DV-07), na render thread, antes do Engine.
 
 ## 9. Gizmo — `FilamentGizmoSystem` + `FilamentOverlayScene`
 
 Implementação Filament do gizmo de transformação ([core.md §4.15](../core.md)). Cadeia: `SceneScopeSystem → GizmoSystem<FilamentOverlayScene, FilamentAsset3dTransform> → FilamentGizmoSystem`.
 
-**Padrão de overlay — o gizmo é dono de uma SEGUNDA cena.** Ao contrário do wireframe (que injeta entidades na cena 3D), o gizmo tem `filament::Scene` + `View` próprias, compostas **por cima** da cena 3D:
+**Desde 2026-11 (DV-30), o gizmo é lógica da cena**: roda na `SceneThread`, trabalha sobre cópias e não toca o Filament. O `FilamentGizmoSystem` implementa as duas virtuais da base: `createPart(data, materials)` (o `create` na cena de overlay) e `viewportSize()` (a cópia do `ViewportConfig` que ele possui, `setViewportConfig`).
+
+**Padrão de overlay — uma SEGUNDA cena, agora do renderer.** Ao contrário do wireframe (que injeta entidades na cena 3D), as peças do gizmo vivem numa `filament::Scene` + `View` próprias, compostas **por cima** da cena 3D. Desde 2026-11 elas são um recurso **genérico do `FilamentSceneRenderer`**, criado no setup dele (`getOverlayScene()`):
 - A view do overlay usa a **mesma câmera** da cena 3D (nada a sincronizar por frame), `BlendMode::TRANSLUCENT`, `setPostProcessingEnabled(false)`, `setShadowingEnabled(false)`, `setScreenSpaceRefractionEnabled(false)`.
-- Um render pass extra: `renderOverlay()` chama `renderer->render(m_view)` no hook `postRenderScene`, **dentro** do frame já aberto pela cena principal.
-- A `FilamentOverlayScene` (subclasse de `FilamentScene`) **neutraliza as fases de frame**: `prepareRender()`/`renderScene()` são no-op e `finishRender()` só faz o flush de deleções — ela NÃO abre `beginFrame`/`endFrame` (o frame é da cena principal) e NÃO se desenha (quem desenha é o sistema). Não recebe `swapChain` nem `UIRenderer`. Seu `update(dt)` roda **fora** do frame (no `onFrameBegin`), porque instanciar dentro do frame quebraria o commit das `MaterialInstance` do Filament (feito no `beginFrame`).
+- Um render pass extra: o `update` do renderer chama `renderer->render(overlayView)` **dentro** do frame já aberto, depois da cena 3D e antes da UI.
+- A `FilamentOverlayScene` (subclasse de `FilamentScene`) **neutraliza as fases de frame**: `prepareRender()`, `renderScene()` e `finishRender()` são no-op — ela NÃO abre `beginFrame`/`endFrame` (o frame é da cena principal) e NÃO se desenha (quem desenha é o renderer). Os creates dela são instanciados no flush, **fora** do frame, porque instanciar dentro do frame quebraria o commit das `MaterialInstance` do Filament (feito no `beginFrame`).
 
-**As 9 peças e o root.** Cada peça é criada pela cena de overlay (`create(..., deepIds=true)`) — a factory própria do overlay aponta para a `filament::Scene` do gizmo, então tudo nasce lá. O `createRoot()` cria um `FilamentMeshAsset3dInstance` **sem geometria** (só para agregar bounds via `getCompleteBoundingBox`), com `setLocalMatrix(identidade)` explícito no `createRoot` (senão o world transform nasce não inicializado). O `attachPartToRoot` liga cada peça ao root em **duas hierarquias**: `TransformManager::setParent` (Filament, propaga transform) **e** `m_root->addChild(part)` (lite, para a agregação de bounds) — este último cria **duplo dono** do ponteiro (`//FIXME` no código, deleção adiada).
+**As 9 peças e a raiz** (DV-34). O `createGizmo` (tarefa de setup da `SceneThread`) faz **um `create` só**: uma raiz (`gizmo_root`) com os clones das 9 peças como filhas, cada uma com o nome do slot e o slot na frente do nome dos seus materiais (a factory acha o material pelo nome, num mapa único da árvore). A factory própria do overlay aponta para a `filament::Scene` dele, então tudo nasce lá. Depois, um `find` com espera traz a **cópia profunda da raiz**, e as peças são achadas nela pelo nome. O `createRoot`, o `attachPartToRoot` e o duplo dono antigo saíram.
 
-**Picking dos eixos.** O `intersectGizmo` da base usa um `ObjectSelectorSystem` interno (atado à cena de overlay); o id da folha (mesh) atingida é casado num mapa `id→GizmoAction` construído após a instanciação — **sem subir a hierarquia**, imune à estrutura da árvore.
+**Picking dos eixos.** O `intersectGizmo` da base usa um `ObjectSelectorSystem` interno sobre a cópia da raiz (sem `find`); o id da folha (mesh) atingida é casado num mapa `id→GizmoAction` montado sobre a cópia — **sem subir a hierarquia**, imune à estrutura da árvore.
 
-**Escala em tela** (`calcGizmoScaleFactor`) escreve a escala do root via `setLocalMatrix(glm::scale(...))` direto, **sem passar pelo `modifyComponent`/decompose** (ver §4.2).
+**Escala em tela** (`calcGizmoScaleFactor`): escreve a escala no transitório da cópia da raiz e só comita quando ela muda (o commit leva uma cópia profunda da raiz).
 
-**Teardown**: o destrutor destrói recursos GPU (view, scene, factory do overlay) ⇒ mesma situação do wireframe (§8) — o padrão `postCommand([&]{ removeSystem; reset; })` foi comentado quando a `Scene` virou dona dos systems, e não há substituto.
+**Teardown**: o gizmo não tem recurso de GPU — morre no `cleanup()` da `SceneThread`. A cena de overlay, a view e as peças são destruídas no `cleanup()` do renderer, antes do Engine.
 
 ## 10. `SDLFilamentView` — implementa `lite::View`
 
@@ -296,9 +314,11 @@ Implementação Filament do gizmo de transformação ([core.md §4.15](../core.m
 |---|---|
 | `Init()` | `SDL_Init(SDL_INIT_VIDEO)` + `SDL_CreateWindow` (`ALLOW_HIGHDPI \| SHOWN \| RESIZABLE \| FULLSCREEN_DESKTOP`) |
 | `getDimensions()` | `SDL_GetWindowSize` — o tamanho **real**, que com `FULLSCREEN_DESKTOP` não é o pedido no construtor |
-| `getNativeWindow()` | handle nativo por `SDL_GetWindowWMInfo`, com os três ramos de plataforma (Win32 / Cocoa / X11) — é o que o `setup()` do renderer passa ao `createSwapChain` |
+| `getNativeWindow()` | handle nativo por `SDL_GetWindowWMInfo`, com os três ramos de plataforma (Win32 / Cocoa / X11). A `ViewThread` o publica no setup, e o `setup()` do renderer o passa ao `createSwapChain` |
+| `PollEvents(frame, quit, resized)` (2026-11, DV-36) | o laço de `SDL_PollEvent`, chamado pelo update da `ViewThread`: `SDL_QUIT` e o fechamento da janela viram o pedido de saída; o `SDL_WINDOWEVENT_SIZE_CHANGED`, o resize; o resto vai ao **`SdlInputTranslator`**, que monta o `InputEvent` do frame (o `switch` do laço da main antiga + o `sdlKeyToInputKey`) |
+| `Shutdown()` (2026-11) | `SDL_DestroyWindow` + `SDL_Quit`, no `cleanup()` da `ViewThread`, depois que o renderer destruiu a swapchain |
 
-Duas observações de estado: o `Init()` devolve **`-1`** (convertido para `true`) quando o `SDL_Init` falha — o único caminho de falha que funciona é o da janela nula; e **ninguém destrói a janela** (`SDL_DestroyWindow` está comentado na `main`; a classe não tem destrutor). O header inclui `FilamentScene.h` sem precisar.
+Desde 2026-11, toda chamada à janela acontece na `ViewThread`, que possui a `View`. O `Init()` devolve `false` quando o `SDL_Init` falha (antes devolvia `-1`, convertido para `true`), e o `m_window` começa nulo, porque o `Shutdown` roda mesmo com o `Init` falho. A roda do mouse continua sem tradução. O header inclui `FilamentScene.h` sem precisar.
 
 ## 11. `FilamentMPBRLitMaterialInstance` — implementa `MPBRLitMaterialInstance`
 
@@ -306,7 +326,7 @@ Lado instância do material (2026-08-10), par do `MPBRLitMaterialData`. É um **
 
 ## 12. Utilitários
 
-- **`FilamentUtils`** (namespace global) — singleton estático do `filament::Engine*`. Setado pela render thread na criação do engine; usado onde ainda não há injeção de dependência (ex.: setup do wireframe na main). Candidato a remoção quando as facades cobrirem esses casos.
+- **`FilamentUtils`** (namespace global) — singleton estático do `filament::Engine*`. Setado pela render thread na criação do engine; usado onde ainda não há injeção de dependência (ex.: o `setEngine` do wireframe na tarefa de setup do renderer, e o `TransformUtils` abaixo). Candidato a remoção quando as facades cobrirem esses casos.
 - **`TransformUtils<FilamentAsset3dTransform>::build()`** (`filament/utils/FilamentTransformUtils.cpp`) — especialização exigida pelo core: constrói um `FilamentAsset3dTransform` a partir do TransformManager do engine global (via `FilamentUtils::getEngine()`), **sem entity** (o factory liga depois com `of()`). É o que permite à main escrever `TransformUtils<FilamentAsset3dTransform>::build()` sem tocar no engine.
 
 ## 13. Recursos (materiais)
@@ -316,15 +336,16 @@ Materiais fonte `.mat` são compilados para `.filamat` com o `matc` do Filament.
 | Arquivo | Uso |
 |---|---|
 | `materials/lit.filamat` | material PBR base de todos os assets (carregado pelo factory) |
-| `materials/ui_overlay.filamat` | quad de composição da UI (usado pelo módulo CEF) |
+| `materials/ui_overlay.filamat` | quad de composição da UI (usado pelo `UISurface`, no renderer) |
 | `editor/materials/wireframe.filamat` | overlay de wireframe (baricêntrico) |
 
 ## 14. Dívidas específicas do módulo
 
 - Paths hardcoded: `lit.filamat` (ctor do factory); IBL, material do wireframe e os **9 FBX do gizmo** migraram da `main` para o `FilamentEditorSceneConfigurer` — continuam hardcoded, agora inclusive apontando para `C:/Users/pixqu/Downloads/`.
-- A `main` ainda instancia `FilamentSceneRenderer` pelo tipo concreto (inevitável em algum ponto de composição), mas poderia programar contra `lite::SceneRenderer<FilamentScene, FilamentCameraAsset3dInstance>` no restante. **Progresso parcial**: a `main` já declara o configurer pelo tipo abstrato (`EditorSceneConfigurer<...>*`) e recupera os systems por `getSystemOfType<T>()`.
-- Teardown de systems com GPU sem dono definido (§8) — a dívida mais concreta do módulo hoje.
+- A `main` instancia `FilamentSceneRenderer` pelo tipo concreto (o ponto de composição) e declara o configurer pelo tipo abstrato (`EditorSceneConfigurer<...>*`). O `getSystemOfType` saiu com os systems da Scene (2026-11).
+- ~~Teardown de systems com GPU sem dono definido~~ — resolvido em 2026-11: `destroySystems()` no `cleanup()` do renderer (§8).
+- O `FilamentEditorSceneConfigurer` faz `static_cast<FilamentSceneRenderer*>` no renderer do configurer genérico para chegar à cena de overlay e aos `create*` das configs.
 - `FilamentSceneDTOMapper.cpp` é stub quebrado: o único mapper que existe de verdade é o `DummySceneDTOMapper` **dentro da `main.cpp`**.
-- `FilamentScene` expõe getters crus do Filament usados pela main/UI — pontos de vazamento da abstração a fechar.
+- `FilamentScene` expõe getters crus do Filament (usados pelo renderer e pelo configurer Filament) — pontos de vazamento da abstração a fechar.
 - `instantiateAsset` tem FIXME ("should receive the transform") e código morto comentado (contagem de meshes).
 - `FilamentAsset3dTransform` lança `const char*` em vez de exceção tipada.

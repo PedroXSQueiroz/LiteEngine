@@ -243,6 +243,7 @@ namespace lite{
         virtual std::string getSelectedOption() = 0;
 
         bool setSelectedOption(std::string key){
+            LITE_CHECK_ACCESS();   // [D58; DV-55]
             if( this->updateInput(key) ) {
                 this->notifyChange();
                 return true;
@@ -277,6 +278,7 @@ namespace lite{
 
         virtual std::string getText() = 0;
         bool setText(std::string text){
+            LITE_CHECK_ACCESS();   // [D58; DV-55]
 
             if(this->updateInput(text)){
                 this->notifyChange(text);

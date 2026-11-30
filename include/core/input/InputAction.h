@@ -15,9 +15,10 @@ public:
     // Original: o estado nasce junto, na mesma thread.
     InputAction(EngineThread* owner, INPUT_ACTION_TYPES type);
 
-    INPUT_ACTION_TYPES getType() const { return m_type; }
-    ActionState* getState() { return m_state.get(); }
-    const ActionState* getState() const { return m_state.get(); }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    INPUT_ACTION_TYPES getType() const { LITE_CHECK_ACCESS(); return m_type; }
+    ActionState* getState() { LITE_CHECK_ACCESS(); return m_state.get(); }
+    const ActionState* getState() const { LITE_CHECK_ACCESS(); return m_state.get(); }
 
     // A cópia leva a cópia do estado.
     std::unique_ptr<EngineThreadBounded> copy() const override;

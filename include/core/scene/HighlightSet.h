@@ -15,8 +15,9 @@ class HighlightSet : public EngineThreadBounded {
 public:
     explicit HighlightSet(EngineThread* owner) : EngineThreadBounded(owner) {}
 
-    const std::set<int>& getIds() const { return m_ids; }
-    void setIds(std::set<int> ids) { m_ids = std::move(ids); }   // na cópia: transitório até o commit
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    const std::set<int>& getIds() const { LITE_CHECK_ACCESS(); return m_ids; }
+    void setIds(std::set<int> ids) { LITE_CHECK_ACCESS(); m_ids = std::move(ids); }   // na cópia: transitório até o commit
 
     // [D15] Copia os ids.
     std::unique_ptr<EngineThreadBounded> copy() const override {

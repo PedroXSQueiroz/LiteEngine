@@ -42,6 +42,7 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 - **Handoff (§3.4, passo 6; §3.6):** o flush ajusta "afinidade = caller" na cópia; a cópia do `Asset3dInstance` é profunda (D50).
 - **Lacuna:** ajustar só o nó do topo ou a subárvore copiada inteira. Opções levantadas: (a) percorrer a subárvore copiada pelos `children` de `Node`, como na marcação da D53; (b) só o topo (na Fase 8, o assert de afinidade dispararia quando a `SceneThread` usasse um filho copiado).
 - **Situação:** sem resposta; não impeditivo na Fase 1. O flush ajusta **só o nó do topo**.
+- **Respondida na Fase 8 (DV-55):** "Subárvore, sem afinidade livre" — o flush põe a afinidade de quem pediu em toda a subárvore copiada.
 
 ### DV-06 — INDEFINIDO: registro da raiz com o id pré-alocado (L4)
 - **Handoff (D51; notas da Parte 4):** o `create` pré-aloca o id; ao instanciar, a raiz recebe esse id e o registro usa esse id.
@@ -683,3 +684,53 @@ Formato de cada entrada: o que o handoff dizia → o que o código tinha → a p
 - **TODOs [Fase 7] resolvidos:** os comentários do configurer (seleção → gizmo, `addSystem`, iluminação, `setCamera`/`attachTo` do gizmo, `setCamera` do selector) e os da main.
 - **Falha na subida:** continua INDEFINIDA (DV-08). Se o setup da ViewThread falhar, o renderer falha sem handle, e o find da tarefa de setup da SceneThread fica esperando para sempre.
 - **O `SceneType` do `SceneConfigurer`** ficou sem uso no `configure`; o template não mudou.
+
+---
+
+## Fase 8
+
+> As perguntas foram feitas antes da implementação (2026-11-29), em três rodadas, e o Pedro respondeu todas.
+
+### DV-55 — Verificação de acesso (D58): afinidade na subárvore, sem isenção
+- **Lacunas:**
+  - três tipos de cópia ficavam sem afinidade: os filhos de uma cópia profunda (DV-05), a cópia em montagem dentro do `copy()` (que chama `getTransform()` nos filhos novos) e as cópias próprias dos commits;
+  - a forma da isenção do `applyChanges` e da destruição (D40), que o handoff deixa livre;
+  - quais acessores recebem a macro (o handoff lista classes, não métodos).
+- **Respostas do Pedro (2026-11-29):**
+  - Afinidade: "Subárvore, sem afinidade livre".
+  - Isenção: "Sobrecargas com flushAccess mas tem que haver uma forma dessas sobrecargas não serem usadas por alguém que vá usar a engine. Alguém que importa a engine e está construindo somente a lógica do jogo não pode ter acesso a esse método se não estaremos dando uma chance dele burlar o design da engine. Deixe isso tudo em um memory".
+  - Acessores: "Estou começando a achar que essa solução é ruim, pois daí toda vez que formos adicionar um getter e setter novo vamos ter que lembrar de passar um flag que informa se o check de afinidade deve ocorrer ou não. Até onde eu sei, asserts não impedem o programa de executar. No momento, vamos deixar esses asserts ocorrendo e deixar um memory para resolver isso com alta prioridades depois." Ele também propôs um `noChecking` na `EngineThread`, consultado no `.`/`->`, com um `checkingThreadAffinity(bool)` nos objetos, e perguntou se ignorar a validação não indicaria concorrência ou perda de desempenho.
+  - Respondido: não há concorrência nem custo nos acessos isentos (passagens de posse do flush), e um assert em Debug **para** o programa no MSVC. Com isso, a resposta final para o item: "Acessores de estado, sem isenção".
+- **Feito:**
+  - `EngineThreadBounded::checkAccess()` (protegido): assert de afinidade (a thread atual é a de afinidade; uma cópia sem afinidade passa) e assert de deleção (`!isDeleted()`).
+  - A macro `LITE_CHECK_ACCESS()` no `EngineThreadBounded.h`: `this->checkAccess()` em Debug, vazia com `NDEBUG`. Sem mudança no CMake.
+  - O flush (passo 6) põe a afinidade de quem pediu na subárvore copiada inteira, pelos `children` de `Node` (DV-05). O comentário INDEFINIDO saiu.
+  - A macro nos getters e setters de estado: `Asset3dInstance` (transform, local, mundo, pai, visível), `MeshAsset3dInstance::getCompleteBoundingBox`, `FilamentAsset3dInstance::setVisible`, `FilamentMeshAsset3dInstance` (geometria, bounds, `setGeometry`, `setVisible`), `FilamentCameraAsset3dInstance` (matrizes, FOV, `lookAt`, `setProjection`), `ViewportConfig`, `IblConfig`, `DirectionalLightConfig`, `HighlightSet`, `UISurface::setFrame`, os widgets da UI (texto, marcado, opções, seleção, foco; `setText`/`setSelectedOption` do core) e os binds (`InputAction`, `ActionState`, `InputBinding`, `InputContext`).
+  - Ficaram de fora: a identidade da base (`getId`, `getOwnerThread`, `isCopy`, `getOwnerScene`), o `isDeleted` (R4), os handles do backend (`getEntity`, `getFilamentEntity`, `getFilamentCamera`, `getEngine`, `getScene`, `getView`) e as ações que não são getter nem setter (`draw`, `upload`, `render`, `evaluate`, `registerEvent`).
+  - **Sem isenção:** nenhum acessor tem versão com `FlushAccess`, e o `checkAccess(const FlushAccess&)` do esqueleto do handoff não foi criado (nada o chamaria).
+- **O que ainda dispara assert num caminho legítimo** (memória `access-check-exemption-redesign.md`, alta prioridade): o `applyChanges` lendo uma cópia emprestada (`commitSync`, sem chamador hoje) e a deleção (carência e destruição; hoje não roda, porque o Deletar é TODO). As cópias aninhadas dos binds (o `ActionState` de uma `InputAction` copiada, os bindings de um `InputContext` copiado) não são `Node` e ficam sem afinidade, então passam sem verificação.
+
+### DV-56 — Só Debug; pedidos de Release do handoff são ignorados
+- **Lacuna:** o aceite da Fase 8 é "compila em Debug e em Release". A Release de referência, rodada antes de qualquer mudança da fase, compila todos os fontes, mas o link falha: 252 LNK2038 (`RuntimeLibrary` `MT_StaticRelease` × `MTd_StaticDebug`; `_ITERATOR_DEBUG_LEVEL` 0 × 2), todos do `libcef_dll_wrapper.lib`. É anterior à refatoração.
+- **Resposta do Pedro (2026-11-29):** "Só Debug, e daqui para frente se o handoff pedir mais alguma vez em release só ignore. Registre isso como um novo desvio".
+- **Feito:** o aceite da Fase 8 é só o Debug. A regra vale para o resto do handoff (memória `threading-pedro-rules.md`, regra 8).
+
+### DV-57 — CLAUDE.md do projeto: também as outras seções
+- **Lacuna:** a Fase 8 manda atualizar os cuidados 1–3, mas "Peças centrais" e "Estado atual" também descreviam o desenho antigo.
+- **Resposta do Pedro (2026-11-29):** "Também as outras seções".
+- **Feito:** o mapa rápido (a `main` como lançadora, `docs/architecture/threading/`, a referência da ARCHITECTURE para §7), as peças centrais (`EngineThread`, `Scene`, `SceneRenderer`, a UI, os systems nas threads), os cuidados 1–3 (o `get` não bloqueia e só vale na dona; os systems nas threads, sem lock; não há `postCommand`; a verificação de acesso em Debug) e o estado atual (branch `concurrence`, Fases 0–8, Fase 9 pendente). A referência "detalhes em ARCHITECTURE.md §12" passou a §5.
+
+### DV-58 — ARCHITECTURE.md: a "§12" é a §5, e os outros trechos também
+- **Lacuna:** a Fase 8 cita a §4 e a §12 da `docs/ARCHITECTURE.md`, mas o arquivo vai de 1 a 7; as armadilhas que o CLAUDE.md chamava de §12 são a §5. Outros trechos (a linha do Input e o parágrafo da main na §1, a árvore da §2, o roadmap da §6) também descreviam o desenho antigo.
+- **Resposta do Pedro (2026-11-29):** "§4, §5 e os outros trechos".
+- **Feito:** a §4 reescrita (o modelo de threads donas: tabela das threads, diagrama, comandos, flush, esperas, pontes e a ordem de subida e descida); os itens 1–4 e 9–15 da §5 atualizados, mais os itens 16 (só a dona toca o original; a verificação sem isenção), 17 (a descida, DV-51) e 18 (a Release não linka); a §1, a §2 e a §6 nos trechos do desenho antigo; uma nota no cabeçalho.
+
+### DV-59 — Cópia dos três arquivos do handoff
+- **Lacuna:** o item 3 manda copiar o handoff para `docs/architecture/threading/`, mas não cita os dois arquivos que o acompanham.
+- **Resposta do Pedro (2026-11-29):** "Copiar os três".
+- **Feito:** `HANDOFF-FINAL-v2.md`, `MEMORIA-fluxo-local.md` e `MEMORIA-adendo-R22-R29.md` copiados de `liteengine-handoff/liteengine-handoff-v2/`, idênticos (hash conferido).
+
+### Notas da Fase 8
+- **Documentação:** além do CLAUDE.md (DV-57) e da ARCHITECTURE.md (DV-58), atualizadas as partes que a refatoração mudou em `docs/core.md` (as §3, §4.4–4.16, §5, §6, §8.3, §9 e §10, mais a §11 nova, de threading), `docs/rendering/filament.md` (o mapa, o renderer e os objetos dele, a `FilamentScene`, as instâncias e o `TransientTransform`, a deleção, o IBL, o wireframe, o gizmo, o `SDLFilamentView` e as dívidas) e `docs/ui/cef.md` (o mapa, as threads, a classe central, o pipeline de pixels, o protocolo, o input, a ordem de inicialização e as dívidas).
+- **Memórias (Parte 7):** atualizadas `threading-engine-thread-architecture` (a referência ao handoff copiado e os desvios posteriores), `threading-implementation-progress`, `threading-pedro-rules` (regra 8) e `build-not-reproducible` (a Release); nova `access-check-exemption-redesign`.
+- **Compilação:** só Debug (DV-56), `EXIT=0`.

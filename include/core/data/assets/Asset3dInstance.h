@@ -53,18 +53,24 @@ public:
     const void* getOwnerScene() const override { return m_ownerScene; }
     void setOwnerScene(const void* scene) { m_ownerScene = scene; }
 
+    // [D58; DV-55] Os acessores de estado verificam o acesso em Debug
+    // (LITE_CHECK_ACCESS): afinidade e deleção.
+
     // Transform access (implementation provides concrete transform)
-    Transform* getTransform() { return m_transform.get(); }
-    const Transform* getTransform() const { return m_transform.get(); }
+    Transform* getTransform() { LITE_CHECK_ACCESS(); return m_transform.get(); }
+    const Transform* getTransform() const { LITE_CHECK_ACCESS(); return m_transform.get(); }
 
     // Convenience methods that delegate to transform
     glm::mat4 getLocalMatrix() const {
+        LITE_CHECK_ACCESS();
         return m_transform ? m_transform->getLocalMatrix() : glm::mat4(1.0f);
     }
     glm::mat4 getWorldMatrix() const {
+        LITE_CHECK_ACCESS();
         return m_transform ? m_transform->getWorldMatrix() : glm::mat4(1.0f);
     }
     void setLocalMatrix(const glm::mat4& matrix) {
+        LITE_CHECK_ACCESS();
         if (m_transform) m_transform->setLocalMatrix(matrix);
     }
 
@@ -76,6 +82,7 @@ public:
     // ancestrais não são copiados (R26). A cópia da cópia (commitAsync, lote)
     // o carrega, e o applyChanges o compara com o do original.
     std::optional<int> getParentId() const {
+        LITE_CHECK_ACCESS();
         if (const auto* parentBounded = dynamic_cast<const EngineThreadBounded*>(parent)) {
             return parentBounded->getId();
         }
@@ -86,8 +93,8 @@ public:
     virtual bool isMesh() const { return false; }
 
     // Visibility control
-    virtual void setVisible(bool visible) { m_visible = visible; }
-    virtual bool isVisible() const { return m_visible; }
+    virtual void setVisible(bool visible) { LITE_CHECK_ACCESS(); m_visible = visible; }
+    virtual bool isVisible() const { LITE_CHECK_ACCESS(); return m_visible; }
     
 protected:
     // Cópia [D15/D50]: nome e visível (transitório); o id vem da base; o id do

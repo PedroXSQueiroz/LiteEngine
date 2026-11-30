@@ -16,9 +16,10 @@ public:
     // Original.
     explicit ActionState(EngineThread* owner);
 
-    glm::vec2 getValue() const { return m_value; }
-    INPUT_ACTION_PHASES getPhase() const { return m_phase; }
-    void set(glm::vec2 value, INPUT_ACTION_PHASES phase) { m_value = value; m_phase = phase; }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    glm::vec2 getValue() const { LITE_CHECK_ACCESS(); return m_value; }
+    INPUT_ACTION_PHASES getPhase() const { LITE_CHECK_ACCESS(); return m_phase; }
+    void set(glm::vec2 value, INPUT_ACTION_PHASES phase) { LITE_CHECK_ACCESS(); m_value = value; m_phase = phase; }
 
     std::unique_ptr<EngineThreadBounded> copy() const override;
     void applyChanges(const EngineThreadBounded& src, const FlushAccess&) override;

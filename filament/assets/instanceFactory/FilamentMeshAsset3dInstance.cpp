@@ -39,25 +39,33 @@ void FilamentMeshAsset3dInstance::initializeTransform(utils::Entity entity) {
     m_transform = std::make_unique<FilamentAsset3dTransform>(tm, entity);
 }
 
+// [D58; DV-55] Os acessores de estado verificam o acesso em Debug
+// (LITE_CHECK_ACCESS): afinidade e deleção.
+
 std::vector<glm::vec3> FilamentMeshAsset3dInstance::getVertex() const {
+    LITE_CHECK_ACCESS();
     return m_positions;
 }
 
 std::vector<glm::vec3> FilamentMeshAsset3dInstance::getNormals() const {
+    LITE_CHECK_ACCESS();
     return m_normals;
 }
 
 std::vector<int64_t> FilamentMeshAsset3dInstance::getIndex() const {
+    LITE_CHECK_ACCESS();
     return std::vector<int64_t>(m_indices.begin(), m_indices.end());
 }
 
 std::vector<glm::vec2> FilamentMeshAsset3dInstance::getUVS(int index) const {
+    LITE_CHECK_ACCESS();
     // No UV storage on this instance (only positions/normals/indices are kept CPU-side)
     (void)index;
     return {};
 }
 
 std::vector<glm::vec3> FilamentMeshAsset3dInstance::getBoundingBox() {
+    LITE_CHECK_ACCESS();
     if (!m_boundsSet) {
         setBoundingBox(calcBoundingBox());
     }
@@ -65,6 +73,7 @@ std::vector<glm::vec3> FilamentMeshAsset3dInstance::getBoundingBox() {
 }
 
 void FilamentMeshAsset3dInstance::setBoundingBox(const std::vector<glm::vec3>& bounds) {
+    LITE_CHECK_ACCESS();
     if (bounds.size() < 2) return;
     boundsMin = bounds[0];
     boundsMax = bounds[1];
@@ -72,6 +81,7 @@ void FilamentMeshAsset3dInstance::setBoundingBox(const std::vector<glm::vec3>& b
 }
 
 std::vector<glm::vec3> FilamentMeshAsset3dInstance::calcBoundingBox() const {
+    LITE_CHECK_ACCESS();
     if (m_positions.empty()) {
         return { glm::vec3(0.0f), glm::vec3(0.0f) };
     }
@@ -89,12 +99,14 @@ void FilamentMeshAsset3dInstance::setGeometry(
     const std::vector<glm::vec3>& normals,
     const std::vector<uint32_t>& indices
 ) {
+    LITE_CHECK_ACCESS();
     m_positions = positions;
     m_normals = normals;
     m_indices = indices;
 }
 
 void FilamentMeshAsset3dInstance::setVisible(bool visible) {
+    LITE_CHECK_ACCESS();
     m_visible = visible;
 
     // [D50/R19] Na cópia, só o campo; o applyChanges do original chama o setLayerMask.

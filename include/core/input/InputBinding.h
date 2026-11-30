@@ -35,23 +35,24 @@ public:
     // o sendInputEvent da UI (§3.12).
     InputBinding(EngineThread* owner, Handler handler, EngineThread* target);
 
-    bool isRaw() const { return m_source == Source::RAW; }
-    bool isAxis() const { return m_source == Source::AXIS; }
-    INPUT_KEYS getKey() const { return m_key; }
-    INPUT_ANALOGS getAxis() const { return m_axis; }
-    int getActionId() const { return m_actionId; }
-    const Handler& getHandler() const { return m_handler; }
-    EngineThread* getTarget() const { return m_target; }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    bool isRaw() const { LITE_CHECK_ACCESS(); return m_source == Source::RAW; }
+    bool isAxis() const { LITE_CHECK_ACCESS(); return m_source == Source::AXIS; }
+    INPUT_KEYS getKey() const { LITE_CHECK_ACCESS(); return m_key; }
+    INPUT_ANALOGS getAxis() const { LITE_CHECK_ACCESS(); return m_axis; }
+    int getActionId() const { LITE_CHECK_ACCESS(); return m_actionId; }
+    const Handler& getHandler() const { LITE_CHECK_ACCESS(); return m_handler; }
+    EngineThread* getTarget() const { LITE_CHECK_ACCESS(); return m_target; }
 
     // Configuração: no original, antes de entrar no contexto; depois, pela cópia
     // e o commit (o applyChanges refaz a tabela do contexto).
-    void setModifiers(uint8_t modifiers) { m_modifiers = modifiers; }
-    uint8_t getModifiers() const { return m_modifiers; }
-    void setTrigger(INPUT_TRIGGERS trigger) { m_trigger = trigger; }
-    std::optional<INPUT_TRIGGERS> getTrigger() const { return m_trigger; }
-    void setNegate(bool negate) { m_negate = negate; }
-    void setScale(glm::vec2 scale) { m_scale = scale; }
-    void setDeadZone(float deadZone) { m_deadZone = deadZone; }
+    void setModifiers(uint8_t modifiers) { LITE_CHECK_ACCESS(); m_modifiers = modifiers; }
+    uint8_t getModifiers() const { LITE_CHECK_ACCESS(); return m_modifiers; }
+    void setTrigger(INPUT_TRIGGERS trigger) { LITE_CHECK_ACCESS(); m_trigger = trigger; }
+    std::optional<INPUT_TRIGGERS> getTrigger() const { LITE_CHECK_ACCESS(); return m_trigger; }
+    void setNegate(bool negate) { LITE_CHECK_ACCESS(); m_negate = negate; }
+    void setScale(glm::vec2 scale) { LITE_CHECK_ACCESS(); m_scale = scale; }
+    void setDeadZone(float deadZone) { LITE_CHECK_ACCESS(); m_deadZone = deadZone; }
 
     // [§3.12, laço, passo 4] Processa o valor bruto (dead zone, negar, escalar)
     // e avalia o gatilho. `phase` recebe a fase da ação. Devolve true quando o

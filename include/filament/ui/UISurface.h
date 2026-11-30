@@ -45,7 +45,8 @@ public:
     ~UISurface() override;   // original: libera os recursos de GPU (render thread); cópia: nada (R9)
 
     // Na cópia (UIThread): o frame novo, que vai pelo commitAsync.
-    void setFrame(std::shared_ptr<const Frame> frame) { m_frame = std::move(frame); }
+    // [D58; DV-55] Verifica o acesso em Debug (LITE_CHECK_ACCESS).
+    void setFrame(std::shared_ptr<const Frame> frame) { LITE_CHECK_ACCESS(); m_frame = std::move(frame); }
 
     // No original, uma vez por frame: sobe o frame sujo para a textura. O
     // callback do descriptor solta a referência ao frame (D45).

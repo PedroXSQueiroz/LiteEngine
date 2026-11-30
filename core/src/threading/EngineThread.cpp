@@ -338,6 +338,17 @@ void EngineThread::flush() {
     }
 
     // ---- 6. Out: cópias para os finds [D10, D15, D52]
+    // [DV-05, DV-55] A afinidade de quem pediu vai para a subárvore copiada
+    // inteira, pelos children de Node, como a marcação da D53 (Pedro:
+    // "Subárvore, sem afinidade livre").
+    std::function<void(Node&, EngineThread*)> bindSubtreeAffinity = [&bindSubtreeAffinity](Node& node, EngineThread* affinity) {
+        for (std::unique_ptr<Node>& child : node.children) {
+            if (EngineThreadBounded* bounded = dynamic_cast<EngineThreadBounded*>(child.get())) {
+                bounded->m_affinityThread = affinity;
+            }
+            bindSubtreeAffinity(*child, affinity);
+        }
+    };
     for (FindCommand& command : finds) {
         m_copies[command.id];   // a entrada existe sempre, mesmo vazia [D10]
     }
@@ -353,7 +364,9 @@ void EngineThread::flush() {
             }
             std::unique_ptr<EngineThreadBounded> copy = object->copy();
             copy->m_affinityThread = command.caller;
-            // INDEFINIDO: afinidade dos descendentes da cópia profunda (ver DESVIOS.md)
+            if (Node* copiedNode = dynamic_cast<Node*>(copy.get())) {
+                bindSubtreeAffinity(*copiedNode, command.caller);
+            }
             m_copies[command.id].push_back(std::move(copy));
         }
     }

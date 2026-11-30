@@ -21,10 +21,11 @@ public:
     // Original.
     InputContext(EngineThread* owner, int priority);
 
-    int getPriority() const { return m_priority; }
-    void setPriority(int priority) { m_priority = priority; }
-    bool consumes() const { return m_consumes; }
-    void setConsumes(bool consumes) { m_consumes = consumes; }
+    // [D58; DV-55] Os acessores verificam o acesso em Debug (LITE_CHECK_ACCESS).
+    int getPriority() const { LITE_CHECK_ACCESS(); return m_priority; }
+    void setPriority(int priority) { LITE_CHECK_ACCESS(); m_priority = priority; }
+    bool consumes() const { LITE_CHECK_ACCESS(); return m_consumes; }
+    void setConsumes(bool consumes) { LITE_CHECK_ACCESS(); m_consumes = consumes; }
 
     // Só na dona (as tarefas de setup da ViewThread).
     void addBinding(std::unique_ptr<InputBinding> binding);
@@ -34,7 +35,7 @@ public:
     // modificadores estão em `heldModifiers`.
     void findBindings(INPUT_KEYS key, uint8_t heldModifiers, std::vector<InputBinding*>& out) const;
     void findBindings(INPUT_ANALOGS axis, uint8_t heldModifiers, std::vector<InputBinding*>& out) const;
-    const std::vector<InputBinding*>& getRawBindings() const { return m_rawBindings; }
+    const std::vector<InputBinding*>& getRawBindings() const { LITE_CHECK_ACCESS(); return m_rawBindings; }
 
     // A cópia leva as cópias dos bindings.
     std::unique_ptr<EngineThreadBounded> copy() const override;

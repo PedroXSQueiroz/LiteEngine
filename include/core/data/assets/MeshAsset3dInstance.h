@@ -53,6 +53,7 @@ public:
     // deste nó usa inverse(this.world) * mesh.world (identidade para o próprio
     // nó). SEM cache: recalcula a cada chamada. Sem geometria → {0,0}.
     std::vector<glm::vec3> getCompleteBoundingBox() {
+        LITE_CHECK_ACCESS();   // [D58; DV-55]
         const glm::mat4 invNodeWorld = glm::inverse(this->getWorldMatrix());
         glm::vec3 mn(0.0f), mx(0.0f);
         bool hasGeometry = false;

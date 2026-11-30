@@ -93,4 +93,17 @@ void EngineThreadBounded::markDeleted() {
     m_deletedShared->store(true);
 }
 
+void EngineThreadBounded::checkAccess() const {
+    // [D58; DV-55] Afinidade: o objeto é usado na thread de afinidade dele (no
+    // original, a dona; na cópia, quem pediu o find, na subárvore inteira). Uma
+    // cópia sem afinidade só tem a deleção verificada (Pedro: "Subárvore, sem
+    // afinidade livre").
+    assert((m_affinityThread == nullptr || ThreadRegistry::current() == m_affinityThread)
+           && "acesso fora da thread de afinidade");
+
+    // Deleção, inclusive nas cópias. Numa cópia, o flag compartilhado (D57) muda
+    // de forma assíncrona; o falso positivo foi aceito (D58).
+    assert(!isDeleted() && "acesso a objeto marcado para delecao");
+}
+
 } // namespace lite
