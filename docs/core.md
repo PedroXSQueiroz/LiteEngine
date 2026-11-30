@@ -262,6 +262,8 @@ UIElement<URT:UIRendererConcept> [T]              # base de widget: id, draw(), 
 │   └── CEF_UIComboBoxInputElement (C)
 ├── UIButtonElement<URT> [T]
 │   └── CEF_UIButtonElement (C)
+├── UITreeElement<URT, DataType> [T][A]           # treeview; nós só nascem pela tree; redrawTree() puro
+│   └── CEF_UITreeElement<DataType> (C)           # header-only (é template)
 └── UITabElement<URT> [T]                         # vazio (placeholder)
 
 UIElementHandler                                  # type-erasure (void* + type_index)
@@ -452,7 +454,7 @@ O parâmetro `SceneType` resolve o problema de `Scene` ser template sem base com
 
 ### 4.10 `SceneScopeSystem` — `include/core/SceneScopeSystem.h`
 
-**Único ponto de extensão do frame** (padrão Interceptor / lifecycle hooks — os antigos 4 vetores públicos de callbacks foram absorvidos aqui). Seis hooks com corpo vazio default — implemente só o que precisar:
+**Único ponto de extensão do frame** (padrão Interceptor / lifecycle hooks — os antigos 4 vetores públicos de callbacks foram absorvidos aqui). Sete hooks: o `postInit`, que roda uma única vez, e seis de frame. Todos têm implementação default que não faz nada — implemente só o que precisar:
 
 | Hook | Quando dispara | Roda com frame pulado? |
 |---|---|---|
@@ -545,6 +547,17 @@ Utilitários geométricos estáticos, header-only, sem estado — o núcleo mate
 - `calcScreenPixelRay<TransformType>(camera, pixel, viewportSize, length) → vec3` — unprojection do pixel: viewport → NDC → clip → mundo por `inverse(proj · inverse(world))`, usando **dois depths** do mesmo pixel para ser imune à convenção de z da projeção (NO/ZO); orienta o resultado para a frente da câmera e escala pelo alcance. A câmera entra pelo contrato agnóstico (`CameraAsset3dInstance`), nunca pela view do renderer.
 - `centroid(const vector<vec3>&) → vec3` (2026-09-20) — média aritmética dos pontos (o "median point" do vocabulário de editores, não a mediana estatística). Conjunto **vazio devolve a origem**, sem dividir por zero. Ponto único de cálculo do pivô de um conjunto: usado pelo `ObjectSelectorSystem::getSelectionMedianPoint` (§4.12) e pelo `GizmoSystem` ao congelar `m_groupPivot` no início do drag (§4.15).
 
+### 4.18 `EditorUIController<SceneType, TransformType, UIRendererType>` — `include/editor/systems/EditorUIController.h`
+
+Controller da UI do editor (2026-09-23), header-only. Hoje só **popula a treeview de objetos da cena**, mas a intenção é concentrar a UI do editor em geral — por isso recebe o `UIInstance`, e não um elemento específico. É um `SceneScopeSystem` por enquanto; "controller" como conceito próprio da engine é uma possibilidade futura.
+
+- **Parâmetros explícitos**: `SceneType` (cena concreta, recebida pelo construtor), `TransformType` (o label vem do `name` de `Asset3dInstance<TransformType>`, base comum de raízes **e** meshes — um cast para o `AssetType` deixaria as meshes sem label) e `UIRendererType`.
+- **Construção**: `EditorUIController(SceneType*, UIInstance<UIRendererType>*, int sceneTreeId)`. O id da tree só é definitivo depois do `root->draw()` (todo `draw()` gera id novo), e a tree precisa estar registrada com `UIInstance::registerComponent` (§5.5). O `configureUI` do `EditorSceneConfigurer` faz as duas coisas e então registra o controller com `addSystem`, antes do `start()`.
+- **`postInit()`**: busca a tree com `getElementById(sceneTreeId)` e faz `dynamic_cast` para `UITreeElement<UIRendererType, Node*>*`. Depois percorre o `getAll()` da cena recebida no construtor e, para cada raiz, cria o nó e desce recursivamente pelos `children` (`populateSceneTree`, privado). O `data` de cada nó é o próprio `Node*`; se o cast para `Asset3dInstance<TransformType>` falhar, o nó entra com label vazia. Devolve `false` se a cena for nula ou se a busca da tree falhar.
+- **Regra de design**: a UI não observa a cena — ver [ARCHITECTURE.md §8](ARCHITECTURE.md). A API para as mudanças em runtime (adição, remoção e atualização explícitas) ainda não existe.
+- **Threading**: o `postInit` roda na render thread. A tree não tem lock, e as mudanças em runtime virão de handlers na thread do CEF.
+- **Custo**: cada `createNode` reenvia a árvore inteira ao React, então popular N nós manda N mensagens, cada uma com a árvore acumulada até ali.
+
 ## 5. UI abstrata — `include/core/ui/`
 
 A UI do core é totalmente template sobre `UIRendererConcept`, então os widgets abstratos não conhecem CEF nem Filament.
@@ -588,6 +601,7 @@ Container com filhos posicionados em grade: cada filho entra como `PanelGridCell
 | `UICheckBoxElement` | `isChecked()`, `setChecked(bool)` | lista `onCheckValueChange` (não usada pela base ainda) |
 | `UIComboBoxInputElement` | `addOption(key,label)`, `getSelectedOption()`, `updateInput(key)` (protegido) | `setSelectedOption()` = `updateInput` + `notifyChange`; lista `onSelectValueChange` |
 | `UIButtonElement` | — (não-abstrata) | `onClick()` percorre `onClickCallbacks` — mas o fluxo real usa `registerEvent("click", ...)` |
+| `UITreeElement<URT, DataType>` | `redrawTree()` (protegido) — envia a árvore inteira à UI concreta | guarda os nós (`m_nodes`) e é a **fábrica** deles: o struct aninhado `UITreeComponentNode` (`children`, `label`, `id`, `data`) tem construtor privado. `createNode(label, data, parentId=-1)` → `optional<nó>` (vazio se o pai não existe); `updateNode(label, data, nodeId)` → `bool`; `removeNode(nodeId)` → `bool`; `getNode(nodeId)` → `optional<nó>`. Nós voltam **por cópia**; ids vêm de um contador crescente, sem reaproveitar; toda alteração bem-sucedida chama `redrawTree()` |
 | `UITabElement` | vazio (placeholder) | — |
 
 ### 5.5 `UIInstance<URI>` — o "documento" de UI

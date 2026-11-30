@@ -20,6 +20,7 @@ Implementação concreta da UI usando **CEF (Chromium Embedded Framework)** em m
 | `lite::UICheckBoxElement<URT>` | `lite::CEF_UICheckBoxElement` | checkbox — implementa `draw/isChecked/setChecked` | idem |
 | `lite::UIComboBoxInputElement<URT>` | `lite::CEF_UIComboBoxInputElement` | combo — implementa `draw/addOption/getSelectedOption/updateInput` | idem |
 | `lite::UIButtonElement<URT>` | `lite::CEF_UIButtonElement` | botão — implementa `draw` (com label) | idem |
+| `lite::UITreeElement<URT, DataType>` | `lite::CEF_UITreeElement<DataType>` | treeview — implementa `draw` e o hook `redrawTree()` (a base do core guarda os nós e gera os ids) | `include/CEF/ui/elements/CEF_UIElements.h` (header-only: é template) |
 | — (infra CEF, sem contraparte no core) | `CEF_UIApp` (`CefApp`) | bootstrap dos processos CEF | `include/CEF/CEF_UIApp.h` + `CEF/CEF_UIApp.cpp` |
 | — (infra CEF) | `CEF_UIRenderProcessHandler` (`CefRenderProcessHandler`) | lado renderer-process do MessageRouter | `include/CEF/ui/CEF_UIRenderProcessHandler.h` + `CEF/ui/CEF_UIRenderProcessHandler.cpp` |
 | — (frontend) | app React `cef-ui` | os widgets DOM de fato | `CEF/ui/resources/cef-ui/` |
@@ -111,7 +112,9 @@ window.liteUI.updateElement(id, { ...propsParciais })
 // também expostos: removeElement(id), clearElements()
 ```
 
-`type` ∈ `panel | text | textInput | checkbox | combobox | button`. Props por tipo: `text` (text/textInput), `label` (textInput/button), `checked` (checkbox), `options: [{key,label}]` + `selectedOption` (combobox). `parentId = -1` = raiz. `CEF_UITextElement::setText` usa a variante *throttled* (30 ms) por ser candidata a updates por-frame.
+`type` ∈ `panel | text | textInput | checkbox | combobox | button | tree`. Props por tipo: `text` (text/textInput), `label` (textInput/button), `checked` (checkbox), `options: [{key,label}]` + `selectedOption` (combobox), `nodes: [{id, label, children}]` (tree, recursivo). `parentId = -1` = raiz. `CEF_UITextElement::setText` usa a variante *throttled* (30 ms) por ser candidata a updates por-frame.
+
+A tree manda **a árvore inteira de uma vez**: cada `createNode`/`updateNode`/`removeNode` bem-sucedido chama `redrawTree()`, que envia um único `updateElement(id, {nodes})`. O `data` de cada nó (o `DataType`) **nunca** é serializado: fica só no C++. Antes do `draw()` o elemento ainda não tem id no CEF, então o `redrawTree()` não envia nada e os nós ficam guardados. O `draw()` manda o `addElement` com `nodes: []` e em seguida chama o `redrawTree()`, que envia a árvore já montada.
 
 ### JS → C++ (eventos)
 Frontend chama `window.cefQuery({request: JSON.stringify(payload)})` (função injetada pelo MessageRouter). O `OnQuery` no browser process parseia:

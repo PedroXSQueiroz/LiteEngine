@@ -288,6 +288,11 @@ namespace lite{
             return new CEF_UIButtonElement(renderer, label);
         };
 
+        virtual UITreeElement<CEF_Filament_UIRendererThreaded, Node*>* createTreeView(CEF_Filament_UIRendererThreaded* renderer) override {
+            return new CEF_UITreeElement<Node*>(renderer);
+        }
+
+
         UIInstance<CEF_Filament_UIRendererThreaded>* m_uiInstance = nullptr;
 
     };

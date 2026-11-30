@@ -23,6 +23,7 @@
 #include <editor/WireframeSystem.h>
 #include <editor/ObjectSelectorSystem.h>
 #include <editor/systems/EditorNavigationSystem.h>
+#include <editor/systems/EditorUIController.h>
 
 #include <filament/data/assets/FilamentAsset3dTransform.h>
 
@@ -294,6 +295,8 @@ namespace lite{
 
         virtual UIButtonElement<UIRendererType>* createButton(UIRendererType* renderer, std::string label) = 0;
 
+        virtual UITreeElement<UIRendererType, Node*>* createTreeView(UIRendererType* renderer) = 0;
+
         SceneType* configureUI(SceneType* scene){
             UIRendererType* uiRenderer = getUIRenderer();
             UIInstance<UIRendererType>* uiInstance = this->getUIInstance(scene);
@@ -325,11 +328,12 @@ namespace lite{
                 Asset3dData rootNode;
                 std::vector<std::unique_ptr<MaterialData>> materials;
                 
-                if (m_assets3dImporter->import(uiInput->getText(), rootNode, materials)) {
+                if (importer->import(uiInput->getText(), rootNode, materials)) {
                     scene->create(
                         rootNode,
                         materials,
-                        TransformUtils<FilamentAsset3dTransform>::build()
+                        TransformUtils<FilamentAsset3dTransform>::build(),
+                        true
                     );
                 }
             });
@@ -381,11 +385,27 @@ namespace lite{
 
             });
 
-            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(loadModelButton), 2, 0);
-            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(deleteModelButton), 2, 1);
-            leftPanel->addChildComponent(std::unique_ptr<UIElement<UIRendererType>>(saveSceneButton), 3, 0);
+            leftPanel->addChildComponent(loadModelButton, 2, 0);
+            leftPanel->addChildComponent(deleteModelButton, 2, 1);
+            leftPanel->addChildComponent(saveSceneButton, 3, 0);
+
+            UIPanelElement<UIRendererType>* treeScenePanel = createPanel(uiRenderer);
+            root->addChildComponent(treeScenePanel, 0, 0);
+
+            UITreeElement<UIRendererType, Node*>* treeScene = createTreeView(uiRenderer);
+            treeScenePanel->addChildComponent(treeScene, 0, 0, 1, 1);
 
             root->draw();
+
+            // O id da tree só é definitivo depois do draw() (todo draw gera id novo)
+            uiInstance->registerComponent(treeScene);
+
+            // A tree é populada no postInit do controller, quando a cena já tem instâncias
+            scene->addSystem(std::make_unique<EditorUIController<SceneType, TransformType, UIRendererType>>(
+                scene,
+                uiInstance,
+                treeScene->getId()
+            ));
 
             return scene;
         };
