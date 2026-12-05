@@ -14,6 +14,8 @@ namespace lite {
 class Asset3dData {
 public:
     
+    inline static const std::string ASSET_DATA_TYPE_BASE {"base"};
+    
     Asset3dData(
         std::string name = "",
         glm::mat4 localTransform = glm::mat4(1.0f),
@@ -26,6 +28,8 @@ public:
 
     // Node identification
     std::string name;
+
+    virtual std::string assetTypeName() { return ASSET_DATA_TYPE_BASE; };
 
     // Transform (relative to parent)
     glm::mat4 localTransform = glm::mat4(1.0f);
