@@ -79,6 +79,10 @@ protected:
         return new CEF_UIListElement<UI_Editor_AssetManagerPanel_ListItem<CEF_Filament_UIRendererThreaded>>(renderer, 1);
     }
 
+    virtual UIButtonElement<CEF_Filament_UIRendererThreaded>* getButton(CEF_Filament_UIRendererThreaded* renderer, std::string label) override {
+        return new CEF_UIButtonElement(renderer, label);
+    }
+
     virtual UI_Editor_AssetManagerPanel_ListItem<CEF_Filament_UIRendererThreaded>* createListItem(
         EngineThread* owner,
         CEF_Filament_UIRendererThreaded* renderer,
