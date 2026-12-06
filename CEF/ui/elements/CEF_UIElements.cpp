@@ -49,7 +49,7 @@ int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, in
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
-        {"text", ""}
+        {"text", m_text}
     };
 
     this->m_uiRenderer->executeJavaScript("window.liteUI.addElement(" + j.dump() + ")");

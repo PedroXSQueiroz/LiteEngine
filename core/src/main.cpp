@@ -32,6 +32,7 @@
 #include <core/data/assets/IO/SceneDTOMapper.h>
 #include <core/data/assets/IO/Asset3dDTOMapper.h>
 #include <core/data/assets/IO/DummySceneSerializer.h>
+#include <core/assets/assetManager/Asset3dDataManager.h>
 #include <core/UI/UIInstance.h>
 #include <core/scene/Scene.h>
 #include <core/view/View.h>
@@ -288,6 +289,8 @@ int main(int argc, char** argv){
     sceneMapper->registerMapper( new DummyAsset3dDTOMapper() );
     sceneMapper->registerMapper( new DummyMeshAsset3dDTOMapper() );
 
+    Asset3dDataManager assetManager("D://lite_engine_assets"); 
+
     /*----------------------------------------------------------------------------
     SETUP UI (CEF)
     ----------------------------------------------------------------------------*/
@@ -325,6 +328,9 @@ int main(int argc, char** argv){
     sceneThread.launch();
     sceneThread.waitReady();      // o setup espera os finds do renderer (D67)
 
+    assetManager.launch();
+    assetManager.waitReady();
+
     // [DV-48] O tamanho real da janela, antes do launch da UI.
     ui->resize(static_cast<uint32_t>(viewThread.getWidth()), static_cast<uint32_t>(viewThread.getHeight()));
     ui->start();                  // [DV-45] o start é o launch da UI
@@ -333,6 +339,7 @@ int main(int argc, char** argv){
     viewThread.start();
     sceneRenderer.start();
     sceneThread.start();
+    assetManager.start();
 
     std::cout << "Engine running" << std::endl;
 
@@ -349,7 +356,8 @@ int main(int argc, char** argv){
     ui->stop();
     sceneThread.stop();
     sceneRenderer.stop();         // destrói a swapchain
-    viewThread.stop();            // destrói a janela; SDL_Quit
+    viewThread.stop();
+    assetManager.stop();            // destrói a janela; SDL_Quit
 
     importer.reset();
 

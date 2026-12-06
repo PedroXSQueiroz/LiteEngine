@@ -14,6 +14,7 @@
 #include <CEF/ui/CEF_Filament_UIRendererThreaded.h>
 #include <CEF/ui/CEF_Filament_UIInstance.h>
 #include <CEF/ui/elements/CEF_UIElements.h>
+#include <CEF/editor/CEF_Filament_AssetManagerPanel.h>
 
 #include <editor/GizmoSystem.h>
 #include <editor/WireframeSystem.h>
@@ -290,6 +291,10 @@ namespace lite{
 
         virtual UITreeElement<CEF_Filament_UIRendererThreaded, Node*>* createTreeView(CEF_Filament_UIRendererThreaded* renderer) override {
             return new CEF_UITreeElement<Node*>(renderer);
+        }
+
+        virtual UI_Editor_AssetManagerPanel<CEF_Filament_UIRendererThreaded>* createAssetManagerPanel(CEF_Filament_UIRendererThreaded* renderer) override {
+            return new CEF_Filament_AssetManagerPanel(renderer);
         }
 
 

@@ -197,6 +197,38 @@ function TreeComponent({ descriptor }: { descriptor: UIElementDescriptor }) {
   );
 }
 
+function ListComponent({ descriptor, allElements }: { descriptor: UIElementDescriptor; allElements: UIElementDescriptor[] }) {
+  // Seleção é estado local do React, como na tree.
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+
+  // Só os ids em items aparecem, na ordem deles: um item removido no C++ some
+  // daqui mesmo que o descritor continue no store.
+  const items = (descriptor.items ?? [])
+    .map(itemId => allElements.find(e => e.id === itemId))
+    .filter((item): item is UIElementDescriptor => item !== undefined);
+
+  return (
+    <div
+      data-ui-id={descriptor.id}
+      className="list"
+      style={{ gridTemplateColumns: `repeat(${descriptor.columns ?? 1}, 1fr)` }}
+    >
+      {items.map(item => (
+        <div
+          key={item.id}
+          className={`list-item${item.id === selectedId ? ' selected' : ''}`}
+          onClick={() => {
+            setSelectedId(item.id);
+            sendToNative({ id: descriptor.id, type: 'click', value: item.id.toString() });
+          }}
+        >
+          <UIElementRenderer descriptor={item} allElements={allElements} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function UIElementRenderer({ descriptor, allElements }: { descriptor: UIElementDescriptor; allElements: UIElementDescriptor[] }) {
   switch (descriptor.type) {
     case 'panel':    return <PanelComponent descriptor={descriptor} allElements={allElements} />;
@@ -206,6 +238,7 @@ function UIElementRenderer({ descriptor, allElements }: { descriptor: UIElementD
     case 'combobox': return <ComboBoxComponent descriptor={descriptor} />;
     case 'button':   return <ButtonComponent descriptor={descriptor} />;
     case 'tree':     return <TreeComponent descriptor={descriptor} />;
+    case 'list':     return <ListComponent descriptor={descriptor} allElements={allElements} />;
     default:         return null;
   }
 }

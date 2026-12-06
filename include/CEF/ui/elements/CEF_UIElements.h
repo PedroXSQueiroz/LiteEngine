@@ -199,4 +199,70 @@ protected:
     }
 };
 
+// --- List ---
+template<UIElementConcept ChildElementType>
+class CEF_UIListElement : public UIListElement<CEF_Filament_UIRendererThreaded, ChildElementType> {
+public:
+
+    CEF_UIListElement(CEF_Filament_UIRendererThreaded* renderer, int columns)
+        : UIListElement<CEF_Filament_UIRendererThreaded, ChildElementType>(renderer, renderer, columns) {};
+
+    virtual bool isFoccused() override { return false; }
+
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override {
+
+        UIElement<CEF_Filament_UIRendererThreaded>::draw(parentId, line, column, lineSpan, columnSpan);
+
+        nlohmann::json j = {
+            {"id", this->m_currentId},
+            {"type", "list"},
+            {"parentId", parentId},
+            {"line", line},
+            {"column", column},
+            {"lineSpan", lineSpan},
+            {"columnSpan", columnSpan},
+            {"columns", this->m_columns},
+            {"items", nlohmann::json::array()}
+        };
+
+        this->m_uiRenderer->executeJavaScript("window.liteUI.addElement(" + j.dump() + ")");
+
+        // Itens adicionados antes do draw() se desenham agora, e a ordem vai de uma vez
+        this->drawItems();
+        this->redrawList();
+
+        return this->m_currentId;
+    }
+
+    // Template: o corpo fica no header; no .cpp, o main.cpp não o enxerga (LNK2001).
+    void applyChanges(const EngineThreadBounded& src, const FlushAccess& access) override {
+
+    }
+
+    std::unique_ptr<EngineThreadBounded> copy() const override {
+        return std::unique_ptr<EngineThreadBounded>(new CEF_UIListElement(*this, CopyTag{}));
+    }
+
+protected:
+
+    CEF_UIListElement(const CEF_UIListElement& original, CopyTag tag)
+        : UIListElement<CEF_Filament_UIRendererThreaded, ChildElementType>(original, tag) {};
+
+    virtual void redrawList() override {
+
+        // Ainda sem id no CEF: o draw() envia a ordem
+        if (this->m_currentId == UIElement<CEF_Filament_UIRendererThreaded>::EMPTY_ELEMENT_ID) return;
+
+        // So os ids, na ordem: o React posiciona os filhos na grade por ela
+        nlohmann::json items = nlohmann::json::array();
+        for (const std::unique_ptr<ChildElementType>& item : this->m_items) {
+            items.push_back(item->getId());
+        }
+
+        nlohmann::json j = {{"items", items}};
+        this->m_uiRenderer->executeJavaScript(
+            "window.liteUI.updateElement(" + std::to_string(this->m_currentId) + "," + j.dump() + ")");
+    }
+};
+
 } // namespace lite

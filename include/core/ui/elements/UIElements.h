@@ -6,6 +6,7 @@
 #include <string>
 #include <optional>
 #include <algorithm>
+#include <concepts>
 
 #include <core/concepts/UIRendererConcept.h>
 #include <core/threading/EngineThreadBounded.h>
@@ -21,6 +22,8 @@ namespace lite{
     class UIElement : public EngineThreadBounded {
 
     public:
+
+        using UIRendererType = URT;
 
         static const int EMPTY_ELEMENT_ID {-1};
 
@@ -99,10 +102,10 @@ namespace lite{
                 m_lineSpan(lineSpan),
                 m_columnSpan(columnSpan) {};
 
-            int getColumn()     { return this->m_column; }
-            int getLine()       { return this->m_line; }
-            int getColumnSpan() { return this->m_columnSpan; }
-            int getLineSpan()   { return this->m_lineSpan; }
+            virtual int getColumn()     { return this->m_column; }
+            virtual int getLine()       { return this->m_line; }
+            virtual int getColumnSpan() { return this->m_columnSpan; }
+            virtual int getLineSpan()   { return this->m_lineSpan; }
 
             UIElement<URT>* getElement() { return this->m_uiElememnt.get(); }
 
@@ -461,6 +464,102 @@ namespace lite{
         }
 
     };
+    
+    template<typename UIElementTemplate>
+    concept UIElementConcept =  requires { typename UIElementTemplate::UIRendererType; } 
+                        &&      std::derived_from<UIElementTemplate, UIElement<typename UIElementTemplate::UIRendererType>>;
+
+    // Lista de elementos de UI dispostos numa grade de colunas fixas. Diferente
+    // da tree, os itens são ELEMENTOS (ChildElementType), não dados: a lista os
+    // possui, como o painel possui os filhos, e cada item se desenha sozinho
+    // como filho da lista. A posição de cada item sai da ordem de inserção.
+    template<UIRendererConcept URT, UIElementConcept ChildElementType>
+    class UIListElement : public UIElement<URT>{
+
+    public:
+
+        UIListElement(EngineThread* owner, URT* uiRenderer, int columns):
+            UIElement<URT>(owner, uiRenderer),
+            m_columns(columns) {};
+
+        // A lista passa a possuir o item; devolve o ponteiro emprestado. Se a
+        // lista já foi desenhada, o item se desenha agora.
+        ChildElementType* addItem(std::unique_ptr<ChildElementType> item){
+
+            ChildElementType* added = item.get();
+            this->m_items.push_back(std::move(item));
+
+            if(this->m_currentId != UIElement<URT>::EMPTY_ELEMENT_ID)
+            {
+                this->drawItem(added, static_cast<int>(this->m_items.size()) - 1);
+            }
+
+            this->redrawList();
+
+            return added;
+        }
+
+        bool removeItem(int itemId){
+
+            size_t removed = std::erase_if(this->m_items,
+                [itemId](const std::unique_ptr<ChildElementType>& currentItem) { return currentItem->getId() == itemId; });
+
+            if(removed == 0) return false;
+
+            this->redrawList();
+
+            return true;
+        }
+
+        // Ponteiro emprestado (a lista é a dona); nullptr se não existir.
+        ChildElementType* getItem(int itemId){
+
+            auto item = std::find_if(this->m_items.begin(), this->m_items.end(),
+                [itemId](const std::unique_ptr<ChildElementType>& currentItem) { return currentItem->getId() == itemId; });
+
+            if(item == this->m_items.end()) return nullptr;
+
+            return item->get();
+        }
+
+        int getColumns() { return this->m_columns; }
+
+    protected:
+
+        // [DV-46] Cópia mínima: o id e o pai (base) + as colunas. Os itens NÃO
+        // vão, como no painel: são objetos próprios. Ver memory
+        // ui-list-element-copy-without-items.
+        UIListElement(const UIListElement& original, CopyTag tag)
+            : UIElement<URT>(original, tag)
+            , m_columns(original.m_columns) {}
+
+        // Envia a ordem dos itens (os ids) de uma vez para a implementação concreta.
+        virtual void redrawList() = 0;
+
+        // Desenha todos os itens como filhos da lista; para o draw() concreto.
+        void drawItems(){
+            for(int index = 0; index < static_cast<int>(this->m_items.size()); ++index)
+            {
+                this->drawItem(this->m_items[index].get(), index);
+            }
+        }
+
+        std::vector<std::unique_ptr<ChildElementType>> m_items;
+        int m_columns;
+
+    private:
+
+        // Linha e coluna saem do índice na lista.
+        void drawItem(ChildElementType* item, int index){
+            item->draw(
+                this->m_currentId,
+                index / this->m_columns,
+                index % this->m_columns
+            );
+        }
+
+    };
+    
 
     template<typename T>
     void UIElementHandler::invokeEvents(std::string eventName, std::string value){

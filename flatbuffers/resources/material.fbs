@@ -1,0 +1,78 @@
+// Schema de persistência de MATERIAL da LiteEngine (o MaterialData importado).
+//
+// Este arquivo e tudo que o flatc gera a partir dele vivem ATRÁS do facade
+// (lite::MaterialSerializerBase / lite::MaterialSerializer). Nenhum tipo daqui
+// pode aparecer em include/core/**.
+//
+// Espelha include/core/data/assets/MaterialData.h — os dois têm de ser mudados
+// juntos.
+//
+// Namespace próprio para não colidir com os tipos gerados de scene.fbs e
+// asset3d.fbs.
+
+namespace lite.serialization.material;
+
+// ---------------------------------------------------------------------------
+// Tipos de valor
+// ---------------------------------------------------------------------------
+
+struct Vec3 { x:float; y:float; z:float; }
+struct Vec4 { x:float; y:float; z:float; w:float; }
+
+// ---------------------------------------------------------------------------
+// Material
+//
+// MaterialData é polimórfica no core, então aqui vira union. Como não há
+// herança em FlatBuffers, a parte comum entra por composição no campo `base`.
+// ---------------------------------------------------------------------------
+
+// Diferente de scene.fbs, aqui o embeddedData do TextureInfo ENTRA: textura
+// embutida no arquivo de origem tem de sobreviver ao asset persistido.
+table TextureInfoFB {
+  path:string;
+  embedded_data:[ubyte];
+  srgb:bool = true;
+  width:uint = 0;
+  height:uint = 0;
+  channels:uint = 0;
+}
+
+table MaterialFB {
+  // MaterialData::type. Persistido para, no futuro, achar o deserializador
+  // certo entre várias subclasses.
+  type:string;
+
+  name:string;
+}
+
+table MPBRLitMaterialFB {
+  base:MaterialFB;
+
+  base_color_factor:Vec4;
+  metallic_factor:float = 0.0;
+  roughness_factor:float = 1.0;
+  emissive_factor:Vec3;
+
+  base_color_texture:TextureInfoFB;
+  normal_texture:TextureInfoFB;
+  metallic_roughness_texture:TextureInfoFB;
+  occlusion_texture:TextureInfoFB;
+  emissive_texture:TextureInfoFB;
+}
+
+union MaterialKind { MaterialFB, MPBRLitMaterialFB }
+
+// ---------------------------------------------------------------------------
+// Arquivo
+// ---------------------------------------------------------------------------
+
+table MaterialFileFB {
+  // Geração do formato. O FlatBuffers evolui campos sozinho, mas não diz de
+  // qual geração o arquivo é.
+  schema_version:uint = 1;
+
+  material:MaterialKind;
+}
+
+root_type MaterialFileFB;
+file_identifier "LMAT";

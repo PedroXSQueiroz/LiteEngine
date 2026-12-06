@@ -1,0 +1,78 @@
+// Schema de persistência de ASSET 3D da LiteEngine (o Asset3dData importado,
+// não a instância na cena — esta fica em scene.fbs).
+//
+// Este arquivo e tudo que o flatc gera a partir dele vivem ATRÁS do facade
+// (lite::Asset3DSerializerBase / lite::AssetSerializer). Nenhum tipo daqui pode
+// aparecer em include/core/**.
+//
+// Espelha include/core/data/assets/Asset3dData.h e MeshAsset3dData.h — os dois
+// têm de ser mudados juntos.
+//
+// Namespace próprio para não colidir com os tipos gerados de scene.fbs e
+// material.fbs (Vec3, NodeFB etc. existem nos três).
+
+namespace lite.serialization.asset3d;
+
+// ---------------------------------------------------------------------------
+// Tipos de valor
+// ---------------------------------------------------------------------------
+
+struct Vec2 { x:float; y:float; }
+struct Vec3 { x:float; y:float; z:float; }
+
+// Corresponde a glm::mat4 (column-major, 16 floats).
+struct Mat4 { m:[float:16]; }
+
+// ---------------------------------------------------------------------------
+// Nós
+//
+// Asset3dData é polimórfica no core, então aqui vira union. Como não há
+// herança em FlatBuffers, a parte comum entra por composição no campo `base`.
+// ---------------------------------------------------------------------------
+
+// Declarada ANTES das tables: o flatc exige a union definida antes do uso.
+union NodeKind { NodeFB, MeshNodeFB }
+
+table NodeFB {
+  // Asset3dData::assetTypeName(). Persistido para, no futuro, achar o
+  // deserializador certo entre várias subclasses.
+  type:string;
+
+  name:string;
+
+  // Transformação LOCAL, relativa ao pai.
+  local_transform:Mat4;
+
+  // Vetor de union: o flatc gera children_type + children.
+  children:[NodeKind];
+}
+
+table MeshNodeFB {
+  base:NodeFB;
+
+  positions:[Vec3];
+  normals:[Vec3];
+  uvs:[Vec2];
+  indices:[uint];
+
+  bounds_min:Vec3;
+  bounds_max:Vec3;
+
+  // Casa com o name do material persistido em material.fbs.
+  material_name:string;
+}
+
+// ---------------------------------------------------------------------------
+// Arquivo
+// ---------------------------------------------------------------------------
+
+table Asset3dFileFB {
+  // Geração do formato. O FlatBuffers evolui campos sozinho, mas não diz de
+  // qual geração o arquivo é.
+  schema_version:uint = 1;
+
+  root:NodeKind;
+}
+
+root_type Asset3dFileFB;
+file_identifier "LA3D";

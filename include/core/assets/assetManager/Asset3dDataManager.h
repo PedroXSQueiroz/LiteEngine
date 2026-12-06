@@ -4,6 +4,7 @@
 #include <core/data/assets/Asset3dData.h>
 #include <core/assets/importer/Asset3dImporter.h>
 #include <core/data/assets/IO/Asset3dDTOMapper.h>
+#include <core/data/assets/IO/AssetSerializer.h>
 
 #include <set>
 #include <map>
@@ -89,9 +90,19 @@ namespace lite {
 
         void registerTypeMapper(std::string assetTypeName, Asset3dDTOMapper* mapper);
 
-        private:
+        std::vector<AssetStorageData*> list();
 
-        
+        protected:
+
+        bool setup() override;
+
+        void cleanup() override;
+
+        void update(float dt) override;
+
+        void finalizeDeletion(const std::vector<int>& ids) override;
+
+        private:
 
         std::string rootAssetsPath;
 
@@ -102,6 +113,10 @@ namespace lite {
         std::map<std::string, MaterialData*> materialDataCache;
         
         std::map<std::string, Asset3dImporter*> extensionToImporter;
+
+        std::map<std::string, Asset3DSerializerBase*> assetTypeToAssetSerializer;
+
+        std::map<std::string, MaterialSerializerBase*> materialTypeToMaterialSerializer;
 
         std::map<std::string, Asset3dDTOMapper*> assetTypeMappers;
     };

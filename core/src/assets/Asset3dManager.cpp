@@ -1,5 +1,6 @@
 #include <core/assets/assetManager/Asset3dDataManager.h>
 #include <filesystem> // C++17
+#include <ranges>
 namespace fs = std::filesystem;
 
 using namespace lite;
@@ -10,13 +11,15 @@ std::unique_ptr<EngineThreadBounded> AssetStorageData::copy() const
     return std::make_unique<AssetStorageData>(
         this->assetName,
         this->assetTypeName,
-        this->assetPath
+        this->assetPath,
+        this->originalPath,
+        nullptr
     );
 }
 
 void AssetStorageData::applyChanges(const EngineThreadBounded& src, const FlushAccess&) 
 {
-    AssetStorageData& original = static_cast<AssetStorageData&>(src);
+    const AssetStorageData& original = static_cast<const AssetStorageData&>(src);
     this->assetName     = original.assetName;
     this->assetPath     = original.assetPath;
     this->assetTypeName = original.assetTypeName;
@@ -46,36 +49,51 @@ bool Asset3dDataManager::import(std::string path){
     std::vector<std::unique_ptr<MaterialData>> materials;
     this->extensionToImporter[assetFileExtension]->import(assetFile.string(), root, materials);
 
-    
-
-    std::string innerAssetPath = assetFolder.append(assetFileName).string();
-    assetSet.emplace(
-        assetFileName,
-        new AssetStorageData(
-            assetFileName,
-            "3d",
-            innerAssetPath,
-            path,
-            this
-        )
-    );
-
-    for(std::unique_ptr<MaterialData>& material : materials)
+    if(!this->assetTypeToAssetSerializer.contains("3d")) 
     {
-        std::string materialName = std::format("%s_m_%s", assetFileName, material->name);
-        std::string innerMaterialAssetPath = assetFolder.append(materialName).string();
+        return false;
+    }
+    std::string innerAssetPath = assetFolder.append(assetFileName).string();
 
+    if( this->assetTypeToAssetSerializer["3d"]->saveAsset3d(root, innerAssetPath) ) 
+    {
         assetSet.emplace(
-            materialName,
+            assetFileName,
             new AssetStorageData(
-                materialName,
-                "material",
-                innerMaterialAssetPath,
+                assetFileName,
+                "3d",
+                innerAssetPath,
                 path,
                 this
             )
         );
+        
+        for(std::unique_ptr<MaterialData>& material : materials)
+        {
+            std::string materialName = std::format("%s_m_%s", assetFileName, material->name);
+            std::string innerMaterialAssetPath = assetFolder.append(materialName).string();
+            
+            MaterialData currentMaterialRef = *material.get();
+
+            if(this->materialTypeToMaterialSerializer.contains(material->type) 
+            && this->materialTypeToMaterialSerializer[material->type]->saveMaterial(&currentMaterialRef, innerMaterialAssetPath))
+            {
+                assetSet.emplace(
+                    materialName,
+                    new AssetStorageData(
+                        materialName,
+                        "material",
+                        innerMaterialAssetPath,
+                        path,
+                        this
+                    )
+                );
+            }
+    
+        }
     }
+
+
 
     return true;
 }
@@ -104,4 +122,27 @@ void Asset3dDataManager::registerImporter(std::string extension, Asset3dImporter
 
 void Asset3dDataManager::registerTypeMapper(std::string assetTypeName, Asset3dDTOMapper* mapper) {
     this->assetTypeMappers.emplace(assetTypeName, mapper);
+}
+
+std::vector<AssetStorageData*> Asset3dDataManager::list()
+{
+    auto assetIterator = std::views::values(this->assetSet);
+    return std::vector<AssetStorageData*> { assetIterator.begin(), assetIterator.end() };
+}
+
+bool Asset3dDataManager::setup()
+{
+    return true;
+}
+
+void Asset3dDataManager::cleanup()
+{
+}
+
+void Asset3dDataManager::update(float dt)
+{
+}
+
+void Asset3dDataManager::finalizeDeletion(const std::vector<int>& ids)
+{
 }

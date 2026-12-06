@@ -30,6 +30,10 @@ struct TextureInfo {
 struct MaterialData {
     virtual ~MaterialData() = default;
 
+    //FIXME: this is beeing used to find the correct serializer for any children of MaterialData
+    //maybe should we be using some class identification by "relfection" 
+    std::string type;
+
     std::string name;  // Unique identifier for lookup
 
     // Cópia profunda polimórfica, mesmo padrão de Asset3dData::clone(). A fila

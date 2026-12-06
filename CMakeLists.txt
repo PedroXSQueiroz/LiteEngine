@@ -46,6 +46,8 @@ add_subdirectory(${CEF_ROOT}/libcef_dll libcef_dll_wrapper)
 # ==================== EXECUTÁVEL PRINCIPAL ====================
 add_executable(app 
   core/src/main.cpp
+  CEF/editor/CEF_Filament_AssetManagerPanel.h
+  include/editor/UI/UI_Editor_AssetManagerPanel.h
   
 )
 
@@ -253,6 +255,7 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dData.cpp
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dInstance.cpp
   ${CMAKE_SOURCE_DIR}/core/src/data/assets/Asset3dTransform.cpp
+  ${CMAKE_SOURCE_DIR}/core/src/assets/Asset3dManager.cpp
   ${CMAKE_SOURCE_DIR}/core/src/input/InputEnums.cpp
   ${CMAKE_SOURCE_DIR}/core/src/input/ActionState.cpp
   ${CMAKE_SOURCE_DIR}/core/src/input/InputAction.cpp
@@ -296,6 +299,15 @@ target_sources(app PRIVATE
   ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/scene_generated.h
   ${CMAKE_SOURCE_DIR}/include/flatbuffers/data/assets/IO/FlatBuffersSceneSerializer.h
   ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/FlatBuffersSceneSerializer.cpp
+
+  # Gerados pelo flatc a partir de flatbuffers/resources/asset3d.fbs e material.fbs — regerar com:
+  #   3rd_party/flatbuffers/bin/flatc.exe --cpp -o flatbuffers/data/assets/IO flatbuffers/resources/asset3d.fbs flatbuffers/resources/material.fbs
+  ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/asset3d_generated.h
+  ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/material_generated.h
+  ${CMAKE_SOURCE_DIR}/include/flatbuffers/data/assets/IO/FlatBuffersAsset3dSerializer.h
+  ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/FlatBuffersAsset3dSerializer.cpp
+  ${CMAKE_SOURCE_DIR}/include/flatbuffers/data/assets/IO/FlatBuffersMaterialSerializer.h
+  ${CMAKE_SOURCE_DIR}/flatbuffers/data/assets/IO/FlatBuffersMaterialSerializer.cpp
 
 )
 

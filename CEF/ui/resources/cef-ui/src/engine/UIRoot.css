@@ -227,6 +227,33 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* =========================
+   LIST
+========================= */
+.list {
+  display: grid;
+  gap: 6px;
+  padding: 2px 0;
+  width: 100%;
+}
+
+.list-item {
+  padding: 4px;
+  font-size: 12.5px;
+  cursor: default;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.list-item.selected {
+  background: rgba(13,110,253,0.16);
+  color: #ffffff;
+  border-color: var(--bs-primary);
+}
+
+/* =========================
    MODALS
 ========================= */
 .modal-content {

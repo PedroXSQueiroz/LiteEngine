@@ -6,7 +6,7 @@ export interface UITreeNodeDescriptor {
 
 export class UIElementDescriptor {
   public id: number = 0;
-  public type: 'panel' | 'text' | 'textInput' | 'checkbox' | 'combobox' | 'button' | 'tree' = 'panel';
+  public type: 'panel' | 'text' | 'textInput' | 'checkbox' | 'combobox' | 'button' | 'tree' | 'list' = 'panel';
   public parentId: number = -1; // -1 = root
   public line: number = 0;
   public column: number = 0;
@@ -19,6 +19,8 @@ export class UIElementDescriptor {
   selectedOption?: string;
   label?: string;
   nodes?: UITreeNodeDescriptor[];
+  columns?: number;   // list: colunas fixas da grade
+  items?: number[];   // list: ids dos filhos, na ordem da grade
 };
 
 let elements: UIElementDescriptor[] = [];
