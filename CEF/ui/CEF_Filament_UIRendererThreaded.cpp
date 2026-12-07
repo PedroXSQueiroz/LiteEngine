@@ -434,7 +434,8 @@ void CEF_Filament_UIRendererThreaded::sendInputEvent(const InputEvent& event) {
         CefMouseEvent cefEvent;
         cefEvent.x = mouseX;
         cefEvent.y = mouseY;
-        cefEvent.modifiers = 0;
+        // Os botões pressionados vão junto: sem eles o Chromium não arrasta (ex.: a barra de rolagem)
+        cefEvent.modifiers = m_currentModifiers;
         host->SendMouseMoveEvent(cefEvent, false);
     }
 
@@ -444,10 +445,12 @@ void CEF_Filament_UIRendererThreaded::sendInputEvent(const InputEvent& event) {
         CefMouseEvent cefEvent;
         cefEvent.x = mouseX;
         cefEvent.y = mouseY;
-        cefEvent.modifiers = 0;
+        cefEvent.modifiers = m_currentModifiers;
+        // O analog vem em cliques da roda; a CEF espera pixels. 120 por clique é o
+        // WHEEL_DELTA do Windows, que o Chromium trata como um passo de rolagem.
         host->SendMouseWheelEvent(cefEvent,
-            static_cast<int>(wheelIt->second.x),
-            static_cast<int>(wheelIt->second.y));
+            static_cast<int>(wheelIt->second.x * 120.0f),
+            static_cast<int>(wheelIt->second.y * 120.0f));
     }
 
     // Calcular modifiers a partir do mapa de keys
@@ -483,9 +486,16 @@ void CEF_Filament_UIRendererThreaded::sendInputEvent(const InputEvent& event) {
     // }
 
     // Mouse buttons
-    auto sendMouseBtn = [&](INPUT_KEYS key, CefBrowserHost::MouseButtonType btn) {
+    // O flag do botão entra no DOWN e sai no UP, antes de enviar (como o cefclient):
+    // o move e a roda seguintes levam os botões que continuam pressionados.
+    auto sendMouseBtn = [&](INPUT_KEYS key, CefBrowserHost::MouseButtonType btn, uint32_t buttonFlag) {
         auto it = event.keys.find(key);
         if (it == event.keys.end()) return;
+
+        if (it->second == INPUT_KEY_STATES::DOWN)
+            this->m_currentModifiers |= buttonFlag;
+        else if (it->second == INPUT_KEY_STATES::UP)
+            this->m_currentModifiers &= ~buttonFlag;
 
         CefMouseEvent cefEvent;
         cefEvent.x = mouseX;
@@ -498,9 +508,9 @@ void CEF_Filament_UIRendererThreaded::sendInputEvent(const InputEvent& event) {
             host->SendMouseClickEvent(cefEvent, btn, true, 1);
     };
 
-    sendMouseBtn(INPUT_KEYS::MOUSE_LEFT, MBT_LEFT);
-    sendMouseBtn(INPUT_KEYS::MOUSE_RIGHT, MBT_RIGHT);
-    sendMouseBtn(INPUT_KEYS::MOUSE_MIDDLE, MBT_MIDDLE);
+    sendMouseBtn(INPUT_KEYS::MOUSE_LEFT, MBT_LEFT, EVENTFLAG_LEFT_MOUSE_BUTTON);
+    sendMouseBtn(INPUT_KEYS::MOUSE_RIGHT, MBT_RIGHT, EVENTFLAG_RIGHT_MOUSE_BUTTON);
+    sendMouseBtn(INPUT_KEYS::MOUSE_MIDDLE, MBT_MIDDLE, EVENTFLAG_MIDDLE_MOUSE_BUTTON);
 
     // Keyboard keys
     for (const auto& [key, state] : event.keys) {

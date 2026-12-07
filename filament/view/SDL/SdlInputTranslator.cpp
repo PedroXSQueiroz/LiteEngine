@@ -25,6 +25,14 @@ void SdlInputTranslator::translate(const SDL_Event& event, InputEvent& frame) {
             frame.keys[button] = INPUT_KEY_STATES::UP;
             break;
         }
+        case SDL_MOUSEWHEEL: {
+            // Em cliques da roda (positivo = para longe do usuário / para a direita);
+            // quem consome converte. FLIPPED (rolagem "natural") vem invertido: desfaz.
+            const float direction = (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1.0f : 1.0f;
+            frame.analogs[INPUT_ANALOGS::MOUSE] = glm::vec2(event.wheel.mouseX, event.wheel.mouseY);
+            frame.analogs[INPUT_ANALOGS::MOUSE_WHEEL] = glm::vec2(event.wheel.preciseX, event.wheel.preciseY) * direction;
+            break;
+        }
         case SDL_KEYDOWN: {
             INPUT_KEYS key = sdlKeyToInputKey(event.key.keysym.sym);
             if (key != INPUT_KEYS::KEY_UNKNOWN) frame.keys[key] = INPUT_KEY_STATES::DOWN;
