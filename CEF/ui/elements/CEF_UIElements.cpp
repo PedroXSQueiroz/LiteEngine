@@ -9,10 +9,13 @@ using json = nlohmann::json;
 namespace lite {
 
 // ==================== Panel ====================
-int CEF_UIPanelElement::drawContainer(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
-    
+int CEF_UIPanelElement::drawContainer(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
+
     json j = {
         {"id", this->m_currentId},
         {"type", "panel"},
@@ -20,7 +23,12 @@ int CEF_UIPanelElement::drawContainer(int parentId, int line, int column, int li
         {"line", line},
         {"column", column},
         {"lineSpan", lineSpan},
-        {"columnSpan", columnSpan}
+        {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
+        {"columnWeights", this->m_columnWeights}
     };
 
     this->m_uiRenderer->executeJavaScript("window.liteUI.addElement(" + j.dump() + ")");
@@ -37,9 +45,12 @@ std::unique_ptr<EngineThreadBounded> CEF_UIPanelElement::copy() const {
 }
 
 // ==================== Text ====================
-int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
+int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
     json j = {
         {"id", this->m_currentId},
@@ -49,6 +60,10 @@ int CEF_UITextElement::draw(int parentId, int line, int column, int lineSpan, in
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
         {"text", m_text}
     };
 
@@ -82,9 +97,12 @@ void CEF_UITextElement::applyChanges(const EngineThreadBounded& src, const Flush
 }
 
 // ==================== CheckBox ====================
-int CEF_UICheckBoxElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
+int CEF_UICheckBoxElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
     json j = {
         {"id", this->m_currentId},
@@ -94,6 +112,10 @@ int CEF_UICheckBoxElement::draw(int parentId, int line, int column, int lineSpan
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
         {"checked", false}
     };
 
@@ -128,9 +150,12 @@ void CEF_UICheckBoxElement::applyChanges(const EngineThreadBounded& src, const F
 }
 
 // ==================== ComboBox ====================
-int CEF_UIComboBoxInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
+int CEF_UIComboBoxInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
     json j = {
         {"id", this->m_currentId},
@@ -140,6 +165,10 @@ int CEF_UIComboBoxInputElement::draw(int parentId, int line, int column, int lin
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
         {"options", json::array()},
         {"selectedOption", ""}
     };
@@ -210,9 +239,12 @@ void CEF_UIComboBoxInputElement::applyChanges(const EngineThreadBounded& src, co
 }
 
 // ==================== TextInput ====================
-int CEF_UITextInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
+int CEF_UITextInputElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
     json j = {
         {"id", this->m_currentId},
@@ -222,6 +254,10 @@ int CEF_UITextInputElement::draw(int parentId, int line, int column, int lineSpa
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
         {"label", this->m_label},
         {"text", ""}
     };
@@ -258,9 +294,12 @@ void CEF_UITextInputElement::applyChanges(const EngineThreadBounded& src, const 
 }
 
 // ==================== Button ====================
-int CEF_UIButtonElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan) {
-    
-    UIElement::draw(parentId, line, column, lineSpan, columnSpan);
+int CEF_UIButtonElement::draw(int parentId, int line, int column, int lineSpan, int columnSpan,
+    HorizontalAlign horizontalAlign, VerticalAlign verticalAlign,
+    std::optional<float> widthPercent, std::optional<float> heightPercent) {
+
+    UIElement::draw(parentId, line, column, lineSpan, columnSpan,
+        horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
     json j = {
         {"id", this->m_currentId},
@@ -270,6 +309,10 @@ int CEF_UIButtonElement::draw(int parentId, int line, int column, int lineSpan, 
         {"column", column},
         {"lineSpan", lineSpan},
         {"columnSpan", columnSpan},
+        {"horizontalAlign", toString(horizontalAlign)},
+        {"verticalAlign", toString(verticalAlign)},
+        {"widthPercent", widthPercent},
+        {"heightPercent", heightPercent},
         {"label", m_label}
     };
 

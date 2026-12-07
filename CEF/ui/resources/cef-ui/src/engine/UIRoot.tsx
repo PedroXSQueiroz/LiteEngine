@@ -13,34 +13,69 @@ function PanelComponent({ descriptor, allElements }: { descriptor: UIElementDesc
 
   const totalCols = children.reduce((max, child) => Math.max(max, child.column + (child.columnSpan || 1)), 1);
 
+  // Peso de cada coluna vindo do C++; colunas sem peso valem 1fr
+  const columnWeights = descriptor.columnWeights ?? [];
+  const gridTemplateColumns = Array.from({ length: totalCols }, (_, i) => `${columnWeights[i] ?? 1}fr`).join(' ');
+
   const content = (
     <div style={{
       display: 'grid',
-      gridTemplateColumns: `repeat(${totalCols}, 1fr)`,
+      gridTemplateColumns,
       gap: '6px',
-      width: '100%'
+      width: '100%',
+      // O grid ocupa a altura do painel: no raiz, a do container; no filho, a da célula
+      // (sem efeito quando a célula não tem altura definida)
+      height: '100%',
+      // Nos filhos, as linhas ficam do tamanho do conteúdo e a sobra vai para o fundo
+      // (sem isto, a sobra é repartida entre as linhas). O raiz estica, para o alinhamento vertical
+      alignContent: isRoot ? undefined : 'start'
     }}>
-      {children.map(child => (
-        <div
-          key={child.id}
-          style={{
-            gridColumn: `${child.column + 1} / span ${child.columnSpan || 1}`,
-            gridRow: `${child.line + 1} / span ${child.lineSpan || 1}`,
-          }}
-        >
-          <UIElementRenderer descriptor={child} allElements={allElements} />
-        </div>
-      ))}
+      {children.map(child => {
+        const horizontalAlign = child.horizontalAlign ?? 'stretch';
+        const verticalAlign = child.verticalAlign ?? 'stretch';
+
+        // Célula em flex (linha): justifyContent alinha na horizontal, alignItems na vertical.
+        // O stretch horizontal não existe no justifyContent: vira width 100% na div interna.
+        const justifyContent = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'flex-start' }[horizontalAlign];
+        const alignItems = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' }[verticalAlign];
+
+        // A porcentagem, quando informada, prevalece sobre o stretch
+        const width = child.widthPercent != null
+          ? `${child.widthPercent}%`
+          : (horizontalAlign === 'stretch' ? '100%' : undefined);
+        const height = child.heightPercent != null ? `${child.heightPercent}%` : undefined;
+
+        return (
+          <div
+            key={child.id}
+            style={{
+              gridColumn: `${child.column + 1} / span ${child.columnSpan || 1}`,
+              gridRow: `${child.line + 1} / span ${child.lineSpan || 1}`,
+              display: 'flex',
+              justifyContent,
+              alignItems,
+              // Sem isto a linha cresce até o conteúdo (ex.: a lista) e passa do painel;
+              // com 0, a linha fica no espaço que o painel tem, e o conteúdo rola
+              minHeight: 0
+            }}
+          >
+            <div style={{ width, height }}>
+              <UIElementRenderer descriptor={child} allElements={allElements} />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
   
   if (isRoot) {
-    return <div data-ui-id={descriptor.id} style={{ background: 'transparent' }}>{content}</div>;
+    return <div data-ui-id={descriptor.id} style={{ background: 'transparent', height: '100%' }}>{content}</div>;
   }
 
   return (
-    <Card data-ui-id={descriptor.id}>
-      <Card.Body>
+    // Painel filho ocupa a caixa que a célula lhe dá; o body encolhe até ela (minHeight 0)
+    <Card data-ui-id={descriptor.id} style={{ height: '100%' }}>
+      <Card.Body style={{ minHeight: 0 }}>
         {content}
       </Card.Body>
     </Card>
@@ -211,7 +246,14 @@ function ListComponent({ descriptor, allElements }: { descriptor: UIElementDescr
     <div
       data-ui-id={descriptor.id}
       className="list"
-      style={{ gridTemplateColumns: `repeat(${descriptor.columns ?? 1}, 1fr)` }}
+      // Ocupa o espaço da célula; o que passar dele rola. alignContent start evita que
+      // poucos itens se estiquem para preencher a altura
+      style={{
+        gridTemplateColumns: `repeat(${descriptor.columns ?? 1}, 1fr)`,
+        height: '100%',
+        overflowY: 'auto',
+        alignContent: 'start'
+      }}
     >
       {items.map(item => (
         <div

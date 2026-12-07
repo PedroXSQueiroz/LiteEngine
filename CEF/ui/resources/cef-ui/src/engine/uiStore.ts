@@ -12,6 +12,11 @@ export class UIElementDescriptor {
   public column: number = 0;
   public lineSpan: number = 0;
   public columnSpan: number = 0;
+  // Layout do conteúdo dentro da célula do painel pai; porcentagem como no CSS (50 = 50%)
+  horizontalAlign?: 'start' | 'center' | 'end' | 'stretch';
+  verticalAlign?: 'start' | 'center' | 'end' | 'stretch';
+  widthPercent?: number | null;
+  heightPercent?: number | null;
   // Props específicas por tipo
   text?: string;
   checked?: boolean;
@@ -19,6 +24,7 @@ export class UIElementDescriptor {
   selectedOption?: string;
   label?: string;
   nodes?: UITreeNodeDescriptor[];
+  columnWeights?: number[]; // panel: peso de cada coluna; colunas sem peso valem 1
   columns?: number;   // list: colunas fixas da grade
   items?: number[];   // list: ids dos filhos, na ordem da grade
 };

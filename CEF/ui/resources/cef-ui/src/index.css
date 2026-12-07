@@ -30,6 +30,16 @@ body {
   background-color: transparent !important;
 }
 
+/* TESTE: área real do container da UI */
+#root {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  padding: 2rem;
+}
+
 h1 {
   font-size: 3.2em;
   line-height: 1.1;

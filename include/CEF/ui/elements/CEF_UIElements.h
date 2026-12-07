@@ -21,11 +21,35 @@ namespace lite {
 // applyChanges os aplica no original pela ponte JS. Numa cópia, os setters só
 // guardam o dado (R19).
 
+// Valores enviados ao React nos campos horizontalAlign/verticalAlign.
+inline std::string toString(HorizontalAlign align) {
+    switch (align) {
+        case HorizontalAlign::Start:   return "start";
+        case HorizontalAlign::Center:  return "center";
+        case HorizontalAlign::End:     return "end";
+        case HorizontalAlign::Stretch: return "stretch";
+    }
+    return "stretch";
+}
+
+inline std::string toString(VerticalAlign align) {
+    switch (align) {
+        case VerticalAlign::Start:   return "start";
+        case VerticalAlign::Center:  return "center";
+        case VerticalAlign::End:     return "end";
+        case VerticalAlign::Stretch: return "stretch";
+    }
+    return "stretch";
+}
+
 // --- Panel ---
 class CEF_UIPanelElement: public UIPanelElement<CEF_Filament_UIRendererThreaded> {
 public:
-    CEF_UIPanelElement(CEF_Filament_UIRendererThreaded* renderer): UIPanelElement(renderer, renderer) {};
-    virtual int drawContainer(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    CEF_UIPanelElement(CEF_Filament_UIRendererThreaded* renderer, std::vector<float> columnWeights = {})
+        : UIPanelElement(renderer, renderer, std::move(columnWeights)) {};
+    virtual int drawContainer(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     virtual bool isFoccused() override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
 protected:
@@ -37,7 +61,9 @@ class CEF_UITextElement : public UITextElement<CEF_Filament_UIRendererThreaded> 
 public:
     CEF_UITextElement(CEF_Filament_UIRendererThreaded* renderer): UITextElement(renderer, renderer) {};
     virtual bool isFoccused() override;
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     virtual bool setText(std::string text) override;
     virtual std::string getText() override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
@@ -53,7 +79,9 @@ class CEF_UICheckBoxElement : public UICheckBoxElement<CEF_Filament_UIRendererTh
 public:
     CEF_UICheckBoxElement(CEF_Filament_UIRendererThreaded* renderer): UICheckBoxElement(renderer, renderer) {};
     virtual bool isFoccused() override;
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     virtual bool isChecked() override;
     virtual bool setChecked(bool check) override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
@@ -73,7 +101,9 @@ public:
         });
     };
     virtual bool isFoccused() override;
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     virtual bool addOption(std::string key, std::string label) override;
     virtual std::string getSelectedOption() override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
@@ -98,7 +128,9 @@ public:
         });
     };
     virtual bool isFoccused() override;
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     virtual std::string getText() override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
     void applyChanges(const EngineThreadBounded& src, const FlushAccess& access) override;
@@ -117,7 +149,9 @@ public:
     CEF_UIButtonElement(CEF_Filament_UIRendererThreaded* renderer, const std::string& label = "Button")
         : UIButtonElement(renderer, renderer), m_label(label) {};
     virtual bool isFoccused() override;
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override;
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override;
     std::unique_ptr<EngineThreadBounded> copy() const override;
     void applyChanges(const EngineThreadBounded& src, const FlushAccess& access) override;
 protected:
@@ -137,9 +171,12 @@ public:
 
     virtual bool isFoccused() override { return false; }
 
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override {
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override {
 
-        UIElement<CEF_Filament_UIRendererThreaded>::draw(parentId, line, column, lineSpan, columnSpan);
+        UIElement<CEF_Filament_UIRendererThreaded>::draw(parentId, line, column, lineSpan, columnSpan,
+            horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
         nlohmann::json j = {
             {"id", this->m_currentId},
@@ -149,6 +186,10 @@ public:
             {"column", column},
             {"lineSpan", lineSpan},
             {"columnSpan", columnSpan},
+            {"horizontalAlign", toString(horizontalAlign)},
+            {"verticalAlign", toString(verticalAlign)},
+            {"widthPercent", widthPercent},
+            {"heightPercent", heightPercent},
             {"nodes", nlohmann::json::array()}
         };
 
@@ -209,9 +250,12 @@ public:
 
     virtual bool isFoccused() override { return false; }
 
-    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1) override {
+    virtual int draw(int parentId, int line, int column, int lineSpan = 1, int columnSpan = 1,
+        HorizontalAlign horizontalAlign = HorizontalAlign::Stretch, VerticalAlign verticalAlign = VerticalAlign::Stretch,
+        std::optional<float> widthPercent = std::nullopt, std::optional<float> heightPercent = std::nullopt) override {
 
-        UIElement<CEF_Filament_UIRendererThreaded>::draw(parentId, line, column, lineSpan, columnSpan);
+        UIElement<CEF_Filament_UIRendererThreaded>::draw(parentId, line, column, lineSpan, columnSpan,
+            horizontalAlign, verticalAlign, widthPercent, heightPercent);
 
         nlohmann::json j = {
             {"id", this->m_currentId},
@@ -221,6 +265,10 @@ public:
             {"column", column},
             {"lineSpan", lineSpan},
             {"columnSpan", columnSpan},
+            {"horizontalAlign", toString(horizontalAlign)},
+            {"verticalAlign", toString(verticalAlign)},
+            {"widthPercent", widthPercent},
+            {"heightPercent", heightPercent},
             {"columns", this->m_columns},
             {"items", nlohmann::json::array()}
         };

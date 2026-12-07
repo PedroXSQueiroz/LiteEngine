@@ -14,6 +14,10 @@
 
 namespace lite{
 
+    // Alinhamento do conteúdo dentro da célula do grid do painel.
+    enum class HorizontalAlign { Start, Center, End, Stretch };
+    enum class VerticalAlign { Start, Center, End, Stretch };
+
     // [DECISAO §3.14; DV-46] Objeto de runtime da UIThread, que é a dona. O
     // applyChanges é de cada elemento (Pedro): a filha lê da cópia os dados dela
     // e chama a ponte do backend, para o browser refletir. A base não tem o que
@@ -37,7 +41,11 @@ namespace lite{
             int line = 0,
             int column = 0,
             int lineSpan = 1,
-            int columnSpan = 1
+            int columnSpan = 1,
+            HorizontalAlign horizontalAlign = HorizontalAlign::Stretch,
+            VerticalAlign verticalAlign = VerticalAlign::Stretch,
+            std::optional<float> widthPercent = std::nullopt,
+            std::optional<float> heightPercent = std::nullopt
         ) {
             this->m_parentId = parentId;
             this->m_currentId = this->m_uiRenderer->nextElementId();
@@ -96,16 +104,29 @@ namespace lite{
                 ,   int column
                 ,   int lineSpan = 0
                 ,   int columnSpan = 0
+                ,   HorizontalAlign horizontalAlign = HorizontalAlign::Stretch
+                ,   VerticalAlign verticalAlign = VerticalAlign::Stretch
+                ,   std::optional<float> widthPercent = std::nullopt
+                ,   std::optional<float> heightPercent = std::nullopt
             ):  m_uiElememnt(std::move(uiElememnt)),
                 m_line(line),
                 m_column(column),
                 m_lineSpan(lineSpan),
-                m_columnSpan(columnSpan) {};
+                m_columnSpan(columnSpan),
+                m_horizontalAlign(horizontalAlign),
+                m_verticalAlign(verticalAlign),
+                m_widthPercent(widthPercent),
+                m_heightPercent(heightPercent) {};
 
             virtual int getColumn()     { return this->m_column; }
             virtual int getLine()       { return this->m_line; }
             virtual int getColumnSpan() { return this->m_columnSpan; }
             virtual int getLineSpan()   { return this->m_lineSpan; }
+
+            virtual HorizontalAlign getHorizontalAlign()     { return this->m_horizontalAlign; }
+            virtual VerticalAlign getVerticalAlign()         { return this->m_verticalAlign; }
+            virtual std::optional<float> getWidthPercent()   { return this->m_widthPercent; }
+            virtual std::optional<float> getHeightPercent()  { return this->m_heightPercent; }
 
             UIElement<URT>* getElement() { return this->m_uiElememnt.get(); }
 
@@ -116,12 +137,21 @@ namespace lite{
             int m_lineSpan;
             int m_columnSpan;
 
+            // Layout do conteúdo dentro da célula; porcentagem como no CSS (50 = 50%).
+            HorizontalAlign m_horizontalAlign;
+            VerticalAlign m_verticalAlign;
+            std::optional<float> m_widthPercent;
+            std::optional<float> m_heightPercent;
+
             std::unique_ptr<UIElement<URT>> m_uiElememnt;   // [DV-46] o painel possui o filho
         };
 
-        UIPanelElement(EngineThread* owner, URT* renderer):
+        // columnWeights: peso relativo de cada coluna (2 e 1 = a primeira tem o
+        // dobro da segunda); vazio = colunas iguais; colunas sem peso valem 1.
+        UIPanelElement(EngineThread* owner, URT* renderer, std::vector<float> columnWeights = {}):
             UIElement<URT>(owner, renderer)
         ,   m_childElements(std::vector<PanelGridCell>())
+        ,   m_columnWeights(std::move(columnWeights))
         {};
 
         // [DV-46] O painel passa a possuir o filho; devolve o ponteiro emprestado.
@@ -129,7 +159,11 @@ namespace lite{
             int line,
             int column,
             int lineSpan = 0,
-            int columnSpan = 0
+            int columnSpan = 0,
+            HorizontalAlign horizontalAlign = HorizontalAlign::Stretch,
+            VerticalAlign verticalAlign = VerticalAlign::Stretch,
+            std::optional<float> widthPercent = std::nullopt,
+            std::optional<float> heightPercent = std::nullopt
         ){
             UIElement<URT>* added = element.get();
 
@@ -139,7 +173,11 @@ namespace lite{
                     line,
                     column,
                     lineSpan,
-                    columnSpan
+                    columnSpan,
+                    horizontalAlign,
+                    verticalAlign,
+                    widthPercent,
+                    heightPercent
                 )
             );
 
@@ -155,15 +193,23 @@ namespace lite{
             int line,
             int column,
             int lineSpan = 0,
-            int columnSpan = 0
+            int columnSpan = 0,
+            HorizontalAlign horizontalAlign = HorizontalAlign::Stretch,
+            VerticalAlign verticalAlign = VerticalAlign::Stretch,
+            std::optional<float> widthPercent = std::nullopt,
+            std::optional<float> heightPercent = std::nullopt
         ) = 0;
-        
+
         virtual int draw(
             int parentId = UIElement<URT>::EMPTY_ELEMENT_ID,
             int line = 0,
             int column = 0,
             int lineSpan = 0,
-            int columnSpan = 0
+            int columnSpan = 0,
+            HorizontalAlign horizontalAlign = HorizontalAlign::Stretch,
+            VerticalAlign verticalAlign = VerticalAlign::Stretch,
+            std::optional<float> widthPercent = std::nullopt,
+            std::optional<float> heightPercent = std::nullopt
         ){
 
             int idContainer = drawContainer(
@@ -171,7 +217,11 @@ namespace lite{
                 line,
                 column,
                 lineSpan,
-                columnSpan
+                columnSpan,
+                horizontalAlign,
+                verticalAlign,
+                widthPercent,
+                heightPercent
             );
 
             for(PanelGridCell& currentInnerElement : m_childElements)
@@ -187,6 +237,10 @@ namespace lite{
                     ,   currentInnerElement.getColumn()
                     ,   currentInnerElement.getLineSpan()
                     ,   currentInnerElement.getColumnSpan()
+                    ,   currentInnerElement.getHorizontalAlign()
+                    ,   currentInnerElement.getVerticalAlign()
+                    ,   currentInnerElement.getWidthPercent()
+                    ,   currentInnerElement.getHeightPercent()
                 );
             }
 
@@ -194,8 +248,10 @@ namespace lite{
         };
 
         std::vector<PanelGridCell> m_childElements;
-        
+
     protected:
+
+        std::vector<float> m_columnWeights;
 
         // [DV-46] Cópia mínima: sem os filhos, que são objetos próprios.
         UIPanelElement(const UIPanelElement& original, CopyTag tag)
@@ -554,7 +610,11 @@ namespace lite{
             item->draw(
                 this->m_currentId,
                 index / this->m_columns,
-                index % this->m_columns
+                index % this->m_columns,
+                1,
+                1,
+                HorizontalAlign::Stretch,
+                VerticalAlign::Start
             );
         }
 

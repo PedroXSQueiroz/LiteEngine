@@ -310,9 +310,17 @@ namespace lite{
                 return nullptr;
             }
 
-
-
-            root->addChildComponent(std::unique_ptr<UI_Editor_AssetManagerPanel<UIRendererType>>(createAssetManagerPanel(uiRenderer)), 0, 0);
+            root->addChildComponent(
+                std::unique_ptr<UI_Editor_AssetManagerPanel<UIRendererType>>(createAssetManagerPanel(uiRenderer)), 
+                0, 
+                0,
+                1,
+                1,
+                HorizontalAlign::Stretch,
+                VerticalAlign::End,
+                100,
+                20
+            );
 
 
             // // [DV-46] Os painéis possuem os filhos: cada elemento entra como

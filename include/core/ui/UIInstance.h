@@ -26,12 +26,9 @@ namespace lite {
         // Aqui só se monta a raiz, já dentro da tarefa de setup do ui_ready (D65).
         UIPanelElement<URI>* start(){
 
+            // Só cria a raiz: o draw fica com quem monta a UI, depois de adicionar
+            // os filhos (cada draw gera um id novo, e dois draws davam duas raízes).
             m_root.reset(this->createRoot());
-            if(m_root)
-            {
-                //TODO: DRAW SHOULD REALLY BE CALLED HERE?
-                this->rootElementId = m_root->draw();
-            }
             return m_root.get();
         }
 

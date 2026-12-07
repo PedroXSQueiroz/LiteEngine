@@ -76,7 +76,7 @@ protected:
     // Uma coluna: a grade é só visual, os itens são uma lista simples.
     virtual UIListElement<CEF_Filament_UIRendererThreaded, UI_Editor_AssetManagerPanel_ListItem<CEF_Filament_UIRendererThreaded>>*
     getList(CEF_Filament_UIRendererThreaded* renderer) override {
-        return new CEF_UIListElement<UI_Editor_AssetManagerPanel_ListItem<CEF_Filament_UIRendererThreaded>>(renderer, 1);
+        return new CEF_UIListElement<UI_Editor_AssetManagerPanel_ListItem<CEF_Filament_UIRendererThreaded>>(renderer, 3);
     }
 
     virtual UIButtonElement<CEF_Filament_UIRendererThreaded>* getButton(CEF_Filament_UIRendererThreaded* renderer, std::string label) override {
